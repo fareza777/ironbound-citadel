@@ -35,7 +35,8 @@ def run_qa():
         page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
 
         t0 = time.time()
-        page.goto(URL, wait_until="networkidle")
+        page.goto(URL, wait_until="load", timeout=15000)
+        page.wait_for_timeout(750)
         load_ms = int((time.time() - t0) * 1000)
 
         # Verify default Light Mode & NO splash screen & Onboarding shown
@@ -143,7 +144,8 @@ def run_qa():
         mpage.on("pageerror", lambda err: page_errors.append(f"[mobile] {err}"))
         mpage.on("response", lambda res: failed_requests.append(f"[mobile] {res.status} {res.url}") if res.status >= 400 else None)
 
-        mpage.goto(URL, wait_until="networkidle")
+        mpage.goto(URL, wait_until="load", timeout=15000)
+        mpage.wait_for_timeout(600)
         mpage.click("#btn-onboard-done")
         mpage.wait_for_timeout(200)
         mpage.click("#btn-play")
@@ -159,7 +161,8 @@ def run_qa():
         ppage = pctx.new_page()
         ppage.on("console", lambda msg: console_errors.append(f"[portrait] {msg.text}") if msg.type == "error" else None)
         ppage.on("pageerror", lambda err: page_errors.append(f"[portrait] {err}"))
-        ppage.goto(URL, wait_until="networkidle")
+        ppage.goto(URL, wait_until="load", timeout=15000)
+        ppage.wait_for_timeout(600)
         ppage.click("#btn-onboard-done")
         ppage.wait_for_timeout(200)
         ppage.screenshot(path=str(OUT_DIR / "qa_mobile_portrait.png"))

@@ -7,175 +7,237 @@
     <meta name="description" content="Explore four mechanical fortress biomes, assemble tactical upgrades, and dismantle colossal guardians in Ironbound Citadel by F7 Developer." />
     <link rel="icon" type="image/png" href="./favicon.png" />
     <link rel="apple-touch-icon" href="./assets/branding/game_icon_192.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="app">
-      <!-- Live 60 FPS Game Viewport -->
+      <!-- Live 60 FPS Game Viewport (also renders live Citadel Diorama on Title Screen!) -->
       <div id="stage-wrap">
         <canvas id="game-canvas" width="960" height="576"></canvas>
 
-        <!-- In-Game HUD (Hidden on Title Screen) -->
+        <!-- Diegetic Architectural In-Game HUD -->
         <div id="hud" class="hud hidden">
           <div class="hud-top-left">
-            <div class="hud-bars">
-              <div class="bar-row">
-                <span class="bar-tag">HP</span>
-                <div class="bar-track">
-                  <div id="hud-hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
-                  <span id="hud-hp-text" class="bar-text">120 / 120</span>
-                </div>
+            <div class="hud-vitals-plate">
+              <div class="hud-hero-crest">
+                <canvas id="hud-hero-mini" width="44" height="44"></canvas>
               </div>
-              <div class="bar-row">
-                <span class="bar-tag">ARM</span>
-                <div class="bar-track compact">
-                  <div id="hud-armor-fill" class="bar-fill armor-fill" style="width: 100%"></div>
-                  <span id="hud-armor-text" class="bar-text">20 / 20</span>
+              <div class="hud-gauges">
+                <div class="gauge-row">
+                  <span class="gauge-label">HULL</span>
+                  <div class="gauge-track hp-track">
+                    <div id="hud-hp-lag" class="gauge-lag" style="width: 100%"></div>
+                    <div id="hud-hp-fill" class="gauge-fill hp-fill" style="width: 100%"></div>
+                    <span id="hud-hp-text" class="gauge-val">120 / 120</span>
+                  </div>
                 </div>
-              </div>
-              <div class="bar-row">
-                <span class="bar-tag">DASH</span>
-                <div class="bar-track thin">
-                  <div id="hud-dash-fill" class="bar-fill dash-fill" style="width: 100%"></div>
+                <div class="gauge-row">
+                  <span class="gauge-label">PLATE</span>
+                  <div class="gauge-track compact">
+                    <div id="hud-armor-fill" class="gauge-fill armor-fill" style="width: 100%"></div>
+                    <span id="hud-armor-text" class="gauge-val">20 / 20</span>
+                  </div>
+                </div>
+                <div class="gauge-row">
+                  <span class="gauge-label">DASH</span>
+                  <div class="gauge-track thin">
+                    <div id="hud-dash-fill" class="gauge-fill dash-fill" style="width: 100%"></div>
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="hud-pills">
-              <span class="pill salvage-pill">⚙ <strong id="hud-salvage">0</strong></span>
-              <span class="pill mod-pill">⛨ <strong id="hud-mods">0</strong></span>
+            <div class="hud-counters">
+              <div class="hud-token">
+                <svg class="svg-ico gold-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
+                <strong id="hud-salvage">0</strong>
+              </div>
+              <div class="hud-token">
+                <svg class="svg-ico steel-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4 7v5c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-4Z"/></svg>
+                <strong id="hud-mods">0</strong>
+              </div>
             </div>
           </div>
 
           <div class="hud-top-center">
-            <div class="biome-chip">
-              <span id="hud-biome-name">Sandstone Courtyard</span>
-              <span class="chip-sep">•</span>
-              <span id="hud-room-type">START</span>
-              <span class="chip-sep">•</span>
-              <span id="hud-room-prog">1/8</span>
+            <div class="citadel-banner">
+              <span class="banner-wing"></span>
+              <span id="hud-biome-name" class="banner-biome">Sandstone Courtyard</span>
+              <span class="banner-diamond">◆</span>
+              <span id="hud-room-type" class="banner-room">START</span>
+              <span class="banner-diamond">◆</span>
+              <span id="hud-room-prog" class="banner-prog">1/8</span>
+              <span class="banner-wing"></span>
             </div>
-            <div id="hud-boss-wrap" class="boss-bar-wrap hidden">
-              <div class="boss-bar-head">
-                <span id="hud-boss-name">The Sunforge Warden</span>
-                <span id="hud-boss-phase" class="phase-tag">PHASE 1</span>
+
+            <div id="hud-boss-wrap" class="boss-plate hidden">
+              <div class="boss-plate-head">
+                <div>
+                  <span id="hud-boss-name" class="boss-name">THE SUNFORGE WARDEN</span>
+                  <span id="hud-boss-sub" class="boss-sub">Colossal Bronze Sentinel</span>
+                </div>
+                <span id="hud-boss-phase" class="boss-phase-badge">PHASE I</span>
               </div>
-              <div class="boss-track">
-                <div id="hud-boss-fill" class="boss-fill" style="width: 100%"></div>
+              <div class="boss-gauge">
+                <div id="hud-boss-fill" class="boss-gauge-fill" style="width: 100%"></div>
+                <span class="boss-tick" style="left: 33%"></span>
+                <span class="boss-tick" style="left: 66%"></span>
               </div>
             </div>
           </div>
 
           <div class="hud-top-right">
-            <canvas id="minimap-canvas" width="136" height="96"></canvas>
-            <button id="btn-pause" class="icon-btn" title="Pause (Esc / P)" aria-label="Pause">❚❚</button>
+            <div class="minimap-bezel">
+              <canvas id="minimap-canvas" width="142" height="98"></canvas>
+            </div>
+            <button id="btn-pause" class="brass-icon-btn" title="Pause (Esc / P)" aria-label="Pause" type="button">
+              <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            </button>
           </div>
 
-          <div id="hud-prompt" class="hud-prompt hidden">Walk onto Tactical Module</div>
+          <div id="hud-prompt" class="hud-prompt hidden">Step Onto Tactical Module Pedestal</div>
 
-          <!-- Auto-detected Mobile Touch Action Pads -->
+          <!-- Auto-detected Mobile Touch Medallions -->
           <div id="touch-controls" class="touch-controls hidden">
-            <div class="touch-hint-left">DRAG TO MOVE</div>
+            <div class="touch-ring-left">
+              <span>MOVE</span>
+            </div>
             <div class="touch-right-pads">
-              <button id="touch-dash-btn" class="touch-pad dash-pad" type="button">DASH</button>
-              <button id="touch-attack-btn" class="touch-pad attack-pad" type="button">STRIKE</button>
+              <button id="touch-dash-btn" class="touch-medallion dash-medallion" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h12M13 6l6 6-6 6"/></svg>
+                <span>DASH</span>
+              </button>
+              <button id="touch-attack-btn" class="touch-medallion strike-medallion" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M14.5 4.5 19.5 9.5 8 21H3v-5L14.5 4.5Z"/></svg>
+                <span>STRIKE</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- Instant Title Screen (NO Splash Screen — Portal Web Instant Play <5s) -->
+        <!-- Instant Architectural Title Screen over Live Animated Citadel Diorama (NO Splash Screen) -->
         <div id="title-screen" class="title-screen">
-          <div class="title-shell">
-            <header class="title-topbar">
-              <div class="brand-cluster">
-                <img src="./assets/branding/game_icon_192.png" alt="Ironbound Citadel Icon" class="title-icon" />
+          <div class="citadel-frame">
+            <header class="citadel-header">
+              <div class="crest-brand">
+                <img src="./assets/branding/game_icon_192.png" alt="Ironbound Citadel Crest" class="crest-icon" />
                 <div>
-                  <h1 class="game-title">IRONBOUND CITADEL</h1>
-                  <p class="game-subtitle">Mechanical Action Roguelike • F7 Developer</p>
+                  <h1 class="brand-heading">IRONBOUND CITADEL</h1>
+                  <p class="brand-tagline">Mechanical Action Roguelike <span>◆</span> F7 Developer</p>
                 </div>
               </div>
-              <div class="top-actions">
-                <div class="currency-badge" title="Total Salvage Cores">
-                  <span class="gear-glyph">⚙</span>
+              <div class="header-controls">
+                <div class="salvage-crest" title="Total Salvage Cores">
+                  <svg class="svg-ico gold-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
                   <strong id="menu-salvage">60</strong>
                 </div>
-                <button id="btn-theme-quick" class="chip-btn" type="button" title="Toggle Light / Dark Theme">☀ Light</button>
-                <button id="btn-settings" class="chip-btn" type="button">Settings</button>
+                <button id="btn-theme-quick" class="engraved-chip" type="button" title="Switch Light / Dark Theme">Light</button>
+                <button id="btn-settings" class="engraved-chip" type="button">
+                  <svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+                  <span>Settings</span>
+                </button>
               </div>
             </header>
 
-            <main class="title-grid">
-              <!-- Left Column: Hero Showcase + Instant Play -->
-              <section class="panel hero-stage-panel">
-                <div class="hero-stage-header">
+            <main class="citadel-columns">
+              <!-- Left Column: Active Armor Loadout & Launchpad -->
+              <section class="stone-plate hero-plate">
+                <div class="plate-head">
                   <div>
-                    <span class="eyebrow">ACTIVE EXPEDITION LOADOUT</span>
-                    <h2 id="title-hero-name">Vanguard Ironclad</h2>
-                    <span id="title-hero-role" class="role-tag">Balanced Sabre Explorer</span>
+                    <span class="kicker">EXPEDITION LOADOUT</span>
+                    <h2 id="title-hero-name" class="plate-title">Vanguard Ironclad</h2>
+                    <span id="title-hero-role" class="role-emblem">Balanced Sabre Explorer</span>
                   </div>
-                  <div class="hero-preview-frame">
+                  <div class="pedestal-frame">
                     <canvas id="hero-preview-canvas" width="112" height="112"></canvas>
                   </div>
                 </div>
-                <p id="title-hero-desc" class="narrative-text"></p>
-                <div id="title-hero-stats" class="stat-strip"></div>
 
-                <!-- Offline Salvage Banner (only visible if away >= 10 min) -->
-                <div id="offline-banner" class="offline-banner hidden">
+                <p id="title-hero-desc" class="narrative-text"></p>
+                <div id="title-hero-stats" class="metrics-strip"></div>
+
+                <!-- Timestamp Offline Salvage Banner -->
+                <div id="offline-banner" class="offline-strip hidden">
                   <div>
-                    <strong>Offline Salvage Collector Ready</strong>
+                    <strong>Base Salvage Rig Accrued</strong>
                     <span id="offline-detail">+0 Cores gathered while away</span>
                   </div>
-                  <div class="offline-btns">
-                    <button id="btn-claim-offline" class="btn small secondary" type="button">Claim</button>
-                    <button id="btn-claim-offline-2x" class="btn small accent" type="button">2x Reward</button>
+                  <div class="offline-actions">
+                    <button id="btn-claim-offline" class="forge-btn small ghost" type="button">Claim</button>
+                    <button id="btn-claim-offline-2x" class="forge-btn small gold" type="button">2x Supply</button>
                   </div>
                 </div>
 
-                <!-- Biome Selector + Primary PLAY CTA -->
-                <div class="deploy-row">
-                  <div class="biome-picker">
-                    <label for="biome-select">Starting Biome</label>
+                <div class="launch-bar">
+                  <div class="biome-field">
+                    <label for="biome-select">Deployment Wing</label>
                     <select id="biome-select"></select>
                   </div>
-                  <button id="btn-play" class="btn primary play-cta" type="button">
-                    ▶ PLAY EXPEDITION
+                  <button id="btn-play" class="forge-btn primary play-cta" type="button">
+                    <svg class="svg-ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                    <span>PLAY EXPEDITION</span>
                   </button>
                 </div>
               </section>
 
-              <!-- Right Column: Base Camp Hub & F7 Feature Shortcuts -->
-              <section class="panel hub-panel">
-                <div class="cover-preview">
-                  <img src="./assets/branding/cover_16x9.jpg" alt="Ironbound Citadel Artwork" />
-                  <span class="cover-badge">4 Biomes • 4 Bosses • 16 Constructs</span>
+              <!-- Right Column: Showcase Artwork + Engraved Command Tiles -->
+              <section class="stone-plate command-plate">
+                <div class="keyart-frame">
+                  <img src="./assets/branding/cover_16x9.jpg" alt="Ironbound Citadel Key Art" />
+                  <div class="keyart-ribbon">4 Biomes <span>◆</span> 4 Bosses <span>◆</span> 16 Constructs</div>
                 </div>
 
-                <div class="hub-buttons">
-                  <button id="btn-loadouts" class="hub-card" type="button">
-                    <span class="hub-title">Armory Loadouts</span>
-                    <span class="hub-sub">4 Armor Suits</span>
+                <div class="command-grid">
+                  <button id="btn-loadouts" class="cmd-tile" type="button">
+                    <div class="cmd-ico steel-tint">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4 7v5c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-4Z"/></svg>
+                    </div>
+                    <div>
+                      <span class="cmd-name">Armory Loadouts</span>
+                      <span class="cmd-meta">4 Forged Suits</span>
+                    </div>
                   </button>
-                  <button id="btn-workshop" class="hub-card" type="button">
-                    <span class="hub-title">Base Workshop</span>
-                    <span class="hub-sub">Permanent Upgrades</span>
+
+                  <button id="btn-workshop" class="cmd-tile" type="button">
+                    <div class="cmd-ico bronze-tint">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.4-2.2Z"/></svg>
+                    </div>
+                    <div>
+                      <span class="cmd-name">Base Workshop</span>
+                      <span class="cmd-meta">Permanent Upgrades</span>
+                    </div>
                   </button>
-                  <button id="btn-daily" class="hub-card" type="button">
-                    <span class="hub-title">Daily Rewards</span>
-                    <span class="hub-sub">7-Day Milestones</span>
-                    <span id="badge-daily" class="notif-dot hidden">!</span>
+
+                  <button id="btn-daily" class="cmd-tile" type="button">
+                    <div class="cmd-ico gold-tint">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/></svg>
+                    </div>
+                    <div>
+                      <span class="cmd-name">Daily Supplies</span>
+                      <span class="cmd-meta">7-Day Milestones</span>
+                    </div>
+                    <span id="badge-daily" class="alert-pip hidden">!</span>
                   </button>
-                  <button id="btn-achievements" class="hub-card" type="button">
-                    <span class="hub-title">Achievements</span>
-                    <span class="hub-sub">16 Milestones</span>
-                    <span id="badge-ach" class="notif-dot hidden">!</span>
+
+                  <button id="btn-achievements" class="cmd-tile" type="button">
+                    <div class="cmd-ico emerald-tint">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 21h8m-4-4v4M6 4h12v5a6 6 0 0 1-12 0V4Z"/><path d="M6 6H3v2a3 3 0 0 0 3 3m12-5h3v2a3 3 0 0 1-3 3"/></svg>
+                    </div>
+                    <div>
+                      <span class="cmd-name">Achievements</span>
+                      <span class="cmd-meta">16 Milestones</span>
+                    </div>
+                    <span id="badge-ach" class="alert-pip hidden">!</span>
                   </button>
                 </div>
 
-                <div class="utility-bar">
-                  <button id="btn-how" class="link-btn" type="button">How to Play</button>
-                  <button id="btn-about" class="link-btn" type="button">About</button>
-                  <button id="btn-rate" class="link-btn" type="button">Rate</button>
-                  <button id="btn-share" class="link-btn" type="button">Share</button>
-                  <button id="btn-remove-ads" class="link-btn iap-btn hidden" type="button">Remove Ads ($4.99)</button>
+                <div class="footer-links">
+                  <button id="btn-how" class="folio-link" type="button">Briefing</button>
+                  <button id="btn-about" class="folio-link" type="button">About</button>
+                  <button id="btn-rate" class="folio-link" type="button">Rate</button>
+                  <button id="btn-share" class="folio-link" type="button">Share</button>
+                  <button id="btn-remove-ads" class="folio-link iap-pill hidden" type="button">Remove Ads ($4.99)</button>
                 </div>
               </section>
             </main>
@@ -185,12 +247,12 @@
           </div>
         </div>
 
-        <!-- Generic Modal Overlay Container -->
+        <!-- Crafted Modal Overlay Container -->
         <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
           <div id="modal-card" class="modal-card"></div>
         </div>
 
-        <!-- Crisp Toast Notification -->
+        <!-- Architectural Toast Notification -->
         <div id="toast-box" class="toast-box hidden"></div>
       </div>
     </div>

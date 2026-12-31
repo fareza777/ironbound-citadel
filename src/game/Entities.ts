@@ -19,6 +19,14 @@ export interface PlayerEntity {
   animState: AnimState;
   animTimer: number;
 
+  // Expressive Spring Motion & 3-Hit Combo
+  scaleX: number;
+  scaleY: number;
+  tiltAngle: number;
+  hopZ: number;
+  comboStep: number; // 0, 1, 2 (Finisher!)
+  comboResetTimer: number;
+
   // Combat & dash timers
   attackCooldown: number;
   attackAnimTimer: number;
@@ -31,7 +39,7 @@ export interface PlayerEntity {
   overdriveTimer: number;
   stepTimer: number;
 
-  // Run stats (computed from hero + meta + tactical upgrades)
+  // Run stats
   baseDamage: number;
   moveSpeed: number;
   attackRateMult: number;
@@ -78,6 +86,12 @@ export interface EnemyEntity {
   facingLeft: boolean;
   aimAngle: number;
 
+  // Expressive spring & locomotion polish
+  scaleX: number;
+  scaleY: number;
+  tiltAngle: number;
+  animPhase: number;
+
   state: 'spawn' | 'idle' | 'move' | 'telegraph' | 'attack' | 'recover' | 'hurt' | 'death';
   stateTimer: number;
   attackCooldown: number;
@@ -93,12 +107,15 @@ export interface ProjectileEntity extends PooledItem {
   fromPlayer: boolean;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   radius: number;
   damage: number;
   knockback: number;
   vfxIndex: number;
+  trailColor: string;
   angle: number;
   spin: number;
   life: number;
@@ -116,7 +133,7 @@ export interface ParticleEntity extends PooledItem {
   life: number;
   maxLife: number;
   gravity: number;
-  vfxIndex: number; // -1 = crisp geometric spark, >=0 = atlas sprite
+  shape: 'dot' | 'spark' | 'shard' | 'smoke' | 'ring';
   angle: number;
   spin: number;
 }
@@ -125,8 +142,12 @@ export interface SlashEffect extends PooledItem {
   x: number;
   y: number;
   angle: number;
-  size: number;
-  vfxIndex: number;
+  radius: number;
+  arcSpan: number;
+  clockwise: boolean;
+  colorOuter: string;
+  colorInner: string;
+  isRing: boolean;
   life: number;
   maxLife: number;
 }
@@ -134,10 +155,12 @@ export interface SlashEffect extends PooledItem {
 export interface FloatingText extends PooledItem {
   x: number;
   y: number;
+  vx: number;
   vy: number;
   text: string;
   color: string;
   scale: number;
+  isCrit: boolean;
   life: number;
   maxLife: number;
 }
@@ -159,6 +182,27 @@ export interface GhostTrail {
   y: number;
   frameIdx: number;
   facingLeft: boolean;
+  tint: string;
   life: number;
   maxLife: number;
+}
+
+export interface FloorDecal {
+  kind: 'scorch' | 'crack' | 'scrap' | 'splinter' | 'oil' | 'moss';
+  x: number;
+  y: number;
+  radius: number;
+  angle: number;
+  color: string;
+  alpha: number;
+}
+
+export interface AmbientMote {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+  phase: number;
 }

@@ -160,14 +160,16 @@ export class AssetLoader {
     facingLeft: boolean,
     scaleX = 1,
     scaleY = 1,
-    flashWhite = false
+    flashWhite = false,
+    rotation = 0
   ): void {
     const idx = Math.max(0, Math.min(sheet.frames - 1, frameIdx));
     ctx.save();
     ctx.translate(x, y);
+    if (rotation !== 0) ctx.rotate(rotation);
     ctx.scale(facingLeft ? -scaleX : scaleX, scaleY);
     if (flashWhite) {
-      ctx.filter = 'brightness(2.35) contrast(1.1)';
+      ctx.filter = 'brightness(2.4) contrast(1.15)';
     }
     ctx.drawImage(
       sheet.image,

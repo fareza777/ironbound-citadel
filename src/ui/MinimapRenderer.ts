@@ -1,7 +1,8 @@
 import type { FloorMap, ThemeMode } from '../types';
 
 /**
- * Draws a razor-sharp architectural minimap of connected rooms in the top-right HUD corner.
+ * Engraved architectural radar minimap with subtle blueprint grid,
+ * compass ticks, connected corridor beams, and pulsing player beacon.
  */
 export function renderMinimap(
   canvas: HTMLCanvasElement,
@@ -13,6 +14,31 @@ export function renderMinimap(
   const W = canvas.width;
   const H = canvas.height;
   ctx.clearRect(0, 0, W, H);
+
+  // Subtle architectural blueprint cross-grid inside minimap
+  ctx.fillStyle = theme === 'light' ? 'rgba(232, 222, 202, 0.55)' : 'rgba(14, 18, 25, 0.65)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = theme === 'light' ? 'rgba(140, 118, 78, 0.16)' : 'rgba(212, 157, 66, 0.12)';
+  ctx.lineWidth = 1;
+  for (let gx = 18; gx < W; gx += 18) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, H);
+    ctx.stroke();
+  }
+  for (let gy = 18; gy < H; gy += 18) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(W, gy);
+    ctx.stroke();
+  }
+
+  // Tiny engraved N compass indicator
+  ctx.fillStyle = theme === 'light' ? '#7A5F2D' : '#C99B45';
+  ctx.font = '800 8px Cinzel, Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('N', W / 2, 9);
 
   if (!floor) return;
 
@@ -27,14 +53,13 @@ export function renderMinimap(
 
   const spanX = Math.max(1, maxX - minX + 1);
   const spanY = Math.max(1, maxY - minY + 1);
-  const stepX = Math.min(24, (W - 20) / spanX);
-  const stepY = Math.min(18, (H - 18) / spanY);
-  const boxW = Math.max(12, stepX * 0.7);
-  const boxH = Math.max(9, stepY * 0.7);
+  const stepX = Math.min(25, (W - 24) / spanX);
+  const stepY = Math.min(18, (H - 22) / spanY);
+  const boxW = Math.max(13, stepX * 0.72);
+  const boxH = Math.max(10, stepY * 0.72);
   const offX = (W - (spanX - 1) * stepX) * 0.5 - minX * stepX;
-  const offY = (H - (spanY - 1) * stepY) * 0.5 - minY * stepY;
+  const offY = (H - (spanY - 1) * stepY) * 0.52 - minY * stepY + 3;
 
-  // Determine revealed rooms (visited + direct neighbors of visited rooms)
   const revealed = new Set<string>();
   for (const r of rooms) {
     if (r.visited) {
@@ -45,9 +70,9 @@ export function renderMinimap(
     }
   }
 
-  // Draw corridor links
-  ctx.strokeStyle = theme === 'light' ? '#8B7F6B' : '#657285';
-  ctx.lineWidth = 2;
+  // Corridor links
+  ctx.strokeStyle = theme === 'light' ? '#7C6C54' : '#738196';
+  ctx.lineWidth = 2.2;
   for (const r of rooms) {
     if (!revealed.has(r.id)) continue;
     const x1 = offX + r.gx * stepX;
@@ -65,7 +90,7 @@ export function renderMinimap(
     }
   }
 
-  // Draw room nodes
+  // Room nodes
   for (const r of rooms) {
     if (!revealed.has(r.id)) continue;
     const cx = offX + r.gx * stepX;
@@ -74,41 +99,40 @@ export function renderMinimap(
 
     let fill = r.visited
       ? theme === 'light'
-        ? '#D9CCB4'
-        : '#3E4859'
+        ? '#D6C6A8'
+        : '#3C4759'
       : theme === 'light'
-        ? '#EFE9DC'
-        : '#242B36';
+        ? '#EFE8D8'
+        : '#232A36';
 
-    if (r.type === 'boss') fill = '#C83E30';
-    else if (r.type === 'armory') fill = '#D49B35';
-    else if (r.type === 'workshop') fill = '#3B9A5D';
-    else if (r.type === 'challenge') fill = '#B8622A';
+    if (r.type === 'boss') fill = '#C83A2C';
+    else if (r.type === 'armory') fill = '#CF952C';
+    else if (r.type === 'workshop') fill = '#2E9657';
+    else if (r.type === 'challenge') fill = '#BD5D26';
 
     ctx.fillStyle = fill;
     ctx.fillRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH);
 
     ctx.strokeStyle = isCurrent
-      ? '#C46525'
+      ? '#C45A20'
       : theme === 'light'
-        ? '#1F242D'
-        : '#10141B';
+        ? '#2A251D'
+        : '#0E1218';
     ctx.lineWidth = isCurrent ? 2.6 : 1.2;
     ctx.strokeRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH);
 
-    // Special room glyph or crisp current-room marker dot
     const glyph =
       r.type === 'boss' ? 'B' : r.type === 'armory' ? 'A' : r.type === 'workshop' ? 'W' : r.type === 'challenge' ? '!' : '';
     if (glyph) {
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '900 8px system-ui, sans-serif';
+      ctx.font = '900 8px Plus Jakarta Sans, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(glyph, cx, cy + 0.5);
     } else if (isCurrent) {
-      ctx.fillStyle = '#C46525';
+      ctx.fillStyle = '#C45A20';
       ctx.beginPath();
-      ctx.arc(cx, cy, 2.8, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
       ctx.fill();
     }
   }
