@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Ironbound Citadel — 2D Mechanical Action Roguelike</title>
+    <meta name="description" content="Explore four mechanical fortress biomes, assemble tactical upgrades, and dismantle colossal guardians in Ironbound Citadel by F7 Developer." />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="apple-touch-icon" href="./assets/branding/game_icon_192.png" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Live 60 FPS Game Viewport -->
+      <div id="stage-wrap">
+        <canvas id="game-canvas" width="960" height="576"></canvas>
+
+        <!-- In-Game HUD (Hidden on Title Screen) -->
+        <div id="hud" class="hud hidden">
+          <div class="hud-top-left">
+            <div class="hud-bars">
+              <div class="bar-row">
+                <span class="bar-tag">HP</span>
+                <div class="bar-track">
+                  <div id="hud-hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
+                  <span id="hud-hp-text" class="bar-text">120 / 120</span>
+                </div>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">ARM</span>
+                <div class="bar-track compact">
+                  <div id="hud-armor-fill" class="bar-fill armor-fill" style="width: 100%"></div>
+                  <span id="hud-armor-text" class="bar-text">20 / 20</span>
+                </div>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">DASH</span>
+                <div class="bar-track thin">
+                  <div id="hud-dash-fill" class="bar-fill dash-fill" style="width: 100%"></div>
+                </div>
+              </div>
+            </div>
+            <div class="hud-pills">
+              <span class="pill salvage-pill">⚙ <strong id="hud-salvage">0</strong></span>
+              <span class="pill mod-pill">⛨ <strong id="hud-mods">0</strong></span>
+            </div>
+          </div>
+
+          <div class="hud-top-center">
+            <div class="biome-chip">
+              <span id="hud-biome-name">Sandstone Courtyard</span>
+              <span class="chip-sep">•</span>
+              <span id="hud-room-type">START</span>
+              <span class="chip-sep">•</span>
+              <span id="hud-room-prog">1/8</span>
+            </div>
+            <div id="hud-boss-wrap" class="boss-bar-wrap hidden">
+              <div class="boss-bar-head">
+                <span id="hud-boss-name">The Sunforge Warden</span>
+                <span id="hud-boss-phase" class="phase-tag">PHASE 1</span>
+              </div>
+              <div class="boss-track">
+                <div id="hud-boss-fill" class="boss-fill" style="width: 100%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-top-right">
+            <canvas id="minimap-canvas" width="136" height="96"></canvas>
+            <button id="btn-pause" class="icon-btn" title="Pause (Esc / P)" aria-label="Pause">❚❚</button>
+          </div>
+
+          <div id="hud-prompt" class="hud-prompt hidden">Walk onto Tactical Module</div>
+
+          <!-- Auto-detected Mobile Touch Action Pads -->
+          <div id="touch-controls" class="touch-controls hidden">
+            <div class="touch-hint-left">DRAG TO MOVE</div>
+            <div class="touch-right-pads">
+              <button id="touch-dash-btn" class="touch-pad dash-pad" type="button">DASH</button>
+              <button id="touch-attack-btn" class="touch-pad attack-pad" type="button">STRIKE</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Instant Title Screen (NO Splash Screen — Portal Web Instant Play <5s) -->
+        <div id="title-screen" class="title-screen">
+          <div class="title-shell">
+            <header class="title-topbar">
+              <div class="brand-cluster">
+                <img src="./assets/branding/game_icon_192.png" alt="Ironbound Citadel Icon" class="title-icon" />
+                <div>
+                  <h1 class="game-title">IRONBOUND CITADEL</h1>
+                  <p class="game-subtitle">Mechanical Action Roguelike • F7 Developer</p>
+                </div>
+              </div>
+              <div class="top-actions">
+                <div class="currency-badge" title="Total Salvage Cores">
+                  <span class="gear-glyph">⚙</span>
+                  <strong id="menu-salvage">60</strong>
+                </div>
+                <button id="btn-theme-quick" class="chip-btn" type="button" title="Toggle Light / Dark Theme">☀ Light</button>
+                <button id="btn-settings" class="chip-btn" type="button">Settings</button>
+              </div>
+            </header>
+
+            <main class="title-grid">
+              <!-- Left Column: Hero Showcase + Instant Play -->
+              <section class="panel hero-stage-panel">
+                <div class="hero-stage-header">
+                  <div>
+                    <span class="eyebrow">ACTIVE EXPEDITION LOADOUT</span>
+                    <h2 id="title-hero-name">Vanguard Ironclad</h2>
+                    <span id="title-hero-role" class="role-tag">Balanced Sabre Explorer</span>
+                  </div>
+                  <div class="hero-preview-frame">
+                    <canvas id="hero-preview-canvas" width="112" height="112"></canvas>
+                  </div>
+                </div>
+                <p id="title-hero-desc" class="narrative-text"></p>
+                <div id="title-hero-stats" class="stat-strip"></div>
+
+                <!-- Offline Salvage Banner (only visible if away >= 10 min) -->
+                <div id="offline-banner" class="offline-banner hidden">
+                  <div>
+                    <strong>Offline Salvage Collector Ready</strong>
+                    <span id="offline-detail">+0 Cores gathered while away</span>
+                  </div>
+                  <div class="offline-btns">
+                    <button id="btn-claim-offline" class="btn small secondary" type="button">Claim</button>
+                    <button id="btn-claim-offline-2x" class="btn small accent" type="button">2x Reward</button>
+                  </div>
+                </div>
+
+                <!-- Biome Selector + Primary PLAY CTA -->
+                <div class="deploy-row">
+                  <div class="biome-picker">
+                    <label for="biome-select">Starting Biome</label>
+                    <select id="biome-select"></select>
+                  </div>
+                  <button id="btn-play" class="btn primary play-cta" type="button">
+                    ▶ PLAY EXPEDITION
+                  </button>
+                </div>
+              </section>
+
+              <!-- Right Column: Base Camp Hub & F7 Feature Shortcuts -->
+              <section class="panel hub-panel">
+                <div class="cover-preview">
+                  <img src="./assets/branding/cover_16x9.jpg" alt="Ironbound Citadel Artwork" />
+                  <span class="cover-badge">4 Biomes • 4 Bosses • 16 Constructs</span>
+                </div>
+
+                <div class="hub-buttons">
+                  <button id="btn-loadouts" class="hub-card" type="button">
+                    <span class="hub-title">Armory Loadouts</span>
+                    <span class="hub-sub">4 Armor Suits</span>
+                  </button>
+                  <button id="btn-workshop" class="hub-card" type="button">
+                    <span class="hub-title">Base Workshop</span>
+                    <span class="hub-sub">Permanent Upgrades</span>
+                  </button>
+                  <button id="btn-daily" class="hub-card" type="button">
+                    <span class="hub-title">Daily Rewards</span>
+                    <span class="hub-sub">7-Day Milestones</span>
+                    <span id="badge-daily" class="notif-dot hidden">!</span>
+                  </button>
+                  <button id="btn-achievements" class="hub-card" type="button">
+                    <span class="hub-title">Achievements</span>
+                    <span class="hub-sub">16 Milestones</span>
+                    <span id="badge-ach" class="notif-dot hidden">!</span>
+                  </button>
+                </div>
+
+                <div class="utility-bar">
+                  <button id="btn-how" class="link-btn" type="button">How to Play</button>
+                  <button id="btn-about" class="link-btn" type="button">About</button>
+                  <button id="btn-rate" class="link-btn" type="button">Rate</button>
+                  <button id="btn-share" class="link-btn" type="button">Share</button>
+                  <button id="btn-remove-ads" class="link-btn iap-btn hidden" type="button">Remove Ads ($4.99)</button>
+                </div>
+              </section>
+            </main>
+
+            <!-- Non-intrusive Menu-Only Banner Container -->
+            <footer id="menu-banner-slot" class="menu-banner hidden" aria-label="Menu Banner"></footer>
+          </div>
+        </div>
+
+        <!-- Generic Modal Overlay Container -->
+        <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+          <div id="modal-card" class="modal-card"></div>
+        </div>
+
+        <!-- Crisp Toast Notification -->
+        <div id="toast-box" class="toast-box hidden"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

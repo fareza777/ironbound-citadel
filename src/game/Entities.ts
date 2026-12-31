@@ -1,0 +1,164 @@
+import type { EnemyArchetype, HeroId } from '../types';
+import type { PooledItem } from '../engine/ObjectPool';
+
+export type AnimState = 'idle' | 'move' | 'dash' | 'telegraph' | 'attack' | 'hurt' | 'death';
+
+export interface PlayerEntity {
+  heroId: HeroId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  maxArmor: number;
+  facingLeft: boolean;
+  aimAngle: number;
+  animState: AnimState;
+  animTimer: number;
+
+  // Combat & dash timers
+  attackCooldown: number;
+  attackAnimTimer: number;
+  dashTimer: number;
+  dashCooldown: number;
+  dashDirX: number;
+  dashDirY: number;
+  invulnTimer: number;
+  hurtTimer: number;
+  overdriveTimer: number;
+  stepTimer: number;
+
+  // Run stats (computed from hero + meta + tactical upgrades)
+  baseDamage: number;
+  moveSpeed: number;
+  attackRateMult: number;
+  rangeMult: number;
+  knockbackMult: number;
+  critChance: number;
+  bossTankBonus: number;
+  damageReduction: number;
+  extraDarts: number;
+  ricochetBounces: number;
+  deflectProjectiles: boolean;
+  dashWakeLevel: number;
+  overdriveLevel: number;
+  roomHeal: number;
+  roomArmor: number;
+  salvageMult: number;
+  magnetRadius: number;
+  dashCooldownMult: number;
+
+  revivedOnce: boolean;
+  alive: boolean;
+}
+
+export interface EnemyEntity {
+  id: number;
+  archetype: EnemyArchetype;
+  spriteKey: string;
+  name: string;
+  isBoss: boolean;
+  isElite: boolean;
+  bossPhase: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  kbX: number;
+  kbY: number;
+  radius: number;
+  drawSize: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  facingLeft: boolean;
+  aimAngle: number;
+
+  state: 'spawn' | 'idle' | 'move' | 'telegraph' | 'attack' | 'recover' | 'hurt' | 'death';
+  stateTimer: number;
+  attackCooldown: number;
+  hurtFlash: number;
+  deathTimer: number;
+  patternIndex: number;
+  chargeDirX: number;
+  chargeDirY: number;
+  didStrikeInState: boolean;
+}
+
+export interface ProjectileEntity extends PooledItem {
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  knockback: number;
+  vfxIndex: number;
+  angle: number;
+  spin: number;
+  life: number;
+  bouncesLeft: number;
+  pierceBossBonus: number;
+}
+
+export interface ParticleEntity extends PooledItem {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  vfxIndex: number; // -1 = crisp geometric spark, >=0 = atlas sprite
+  angle: number;
+  spin: number;
+}
+
+export interface SlashEffect extends PooledItem {
+  x: number;
+  y: number;
+  angle: number;
+  size: number;
+  vfxIndex: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface FloatingText extends PooledItem {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  scale: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface PickupEntity {
+  id: number;
+  kind: 'salvage' | 'repair' | 'armor' | 'upgrade_pedestal' | 'workshop_bench' | 'portal';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  value: number;
+  bobPhase: number;
+  collected: boolean;
+}
+
+export interface GhostTrail {
+  x: number;
+  y: number;
+  frameIdx: number;
+  facingLeft: boolean;
+  life: number;
+  maxLife: number;
+}

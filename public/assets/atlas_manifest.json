@@ -1,0 +1,160 @@
+{
+  "biomes": {
+    "sandstone": {
+      "src": "assets/biomes/sandstone.png",
+      "tileSize": 128,
+      "cols": 3,
+      "rows": 3
+    },
+    "foundry": {
+      "src": "assets/biomes/foundry.png",
+      "tileSize": 128,
+      "cols": 3,
+      "rows": 3
+    },
+    "cistern": {
+      "src": "assets/biomes/cistern.png",
+      "tileSize": 128,
+      "cols": 3,
+      "rows": 3
+    },
+    "obsidian": {
+      "src": "assets/biomes/obsidian.png",
+      "tileSize": 128,
+      "cols": 3,
+      "rows": 3
+    }
+  },
+  "heroes": {
+    "vanguard": {
+      "src": "assets/heroes/vanguard.png",
+      "frameSize": 128,
+      "frames": 8
+    },
+    "strider": {
+      "src": "assets/heroes/strider.png",
+      "frameSize": 128,
+      "frames": 8
+    },
+    "bastion": {
+      "src": "assets/heroes/bastion.png",
+      "frameSize": 128,
+      "frames": 8
+    },
+    "engineer": {
+      "src": "assets/heroes/engineer.png",
+      "frameSize": 128,
+      "frames": 8
+    }
+  },
+  "bosses": {
+    "sunforge": {
+      "src": "assets/bosses/sunforge.png",
+      "frameSize": 192,
+      "frames": 6
+    },
+    "foundry": {
+      "src": "assets/bosses/foundry.png",
+      "frameSize": 192,
+      "frames": 6
+    },
+    "cistern": {
+      "src": "assets/bosses/cistern.png",
+      "frameSize": 192,
+      "frames": 6
+    },
+    "obsidian": {
+      "src": "assets/bosses/obsidian.png",
+      "frameSize": 192,
+      "frames": 6
+    }
+  },
+  "enemies": {
+    "sand_melee": {
+      "src": "assets/enemies/sand_melee.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "sand_ranged": {
+      "src": "assets/enemies/sand_ranged.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "sand_tank": {
+      "src": "assets/enemies/sand_tank.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "sand_rusher": {
+      "src": "assets/enemies/sand_rusher.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "foundry_melee": {
+      "src": "assets/enemies/foundry_melee.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "foundry_ranged": {
+      "src": "assets/enemies/foundry_ranged.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "foundry_tank": {
+      "src": "assets/enemies/foundry_tank.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "foundry_rusher": {
+      "src": "assets/enemies/foundry_rusher.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "cistern_melee": {
+      "src": "assets/enemies/cistern_melee.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "cistern_ranged": {
+      "src": "assets/enemies/cistern_ranged.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "cistern_tank": {
+      "src": "assets/enemies/cistern_tank.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "cistern_rusher": {
+      "src": "assets/enemies/cistern_rusher.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "obsidian_melee": {
+      "src": "assets/enemies/obsidian_melee.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "obsidian_ranged": {
+      "src": "assets/enemies/obsidian_ranged.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "obsidian_tank": {
+      "src": "assets/enemies/obsidian_tank.png",
+      "frameSize": 112,
+      "frames": 6
+    },
+    "obsidian_rusher": {
+      "src": "assets/enemies/obsidian_rusher.png",
+      "frameSize": 112,
+      "frames": 6
+    }
+  },
+  "vfx": {
+    "src": "assets/vfx/vfx.png",
+    "frameSize": 64,
+    "cols": 8,
+    "rows": 2
+  }
+}
