@@ -48,7 +48,7 @@ export class AssetLoader {
     for (const id of heroIds) {
       tasks.push(async () => {
         const image = await loadImage(`assets/heroes/${id}.png`);
-        this.heroes[id] = { image, frameSize: 128, frames: 12 };
+        this.heroes[id] = { image, frameSize: 128, frames: 14 };
       });
     }
 

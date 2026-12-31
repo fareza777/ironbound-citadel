@@ -21,6 +21,8 @@ export class InputManager {
   public mouseScreen: Vec2 = { x: 480, y: 288 };
   public mouseWorld: Vec2 = { x: 480, y: 288 };
   public mouseDown = false;
+  public hasMouseMoved = false;
+  public mouseAimTimer = 0;
   public usingTouch = false;
   public touchPreference: 'auto' | 'on' | 'off' = 'auto';
 
@@ -118,10 +120,17 @@ export class InputManager {
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreen.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * this.canvas.width;
       this.mouseScreen.y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * this.canvas.height;
+      this.hasMouseMoved = true;
+      this.mouseAimTimer = 0.75;
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
       this.onAnyInteraction();
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouseScreen.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * this.canvas.width;
+      this.mouseScreen.y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * this.canvas.height;
+      this.hasMouseMoved = true;
+      this.mouseAimTimer = 0.9;
       if (e.button === 0) {
         this.mouseDown = true;
         this.attackBufferTimer = 0.14;
@@ -246,6 +255,7 @@ export class InputManager {
   public tick(dt: number): void {
     if (this.dashBufferTimer > 0) this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
     if (this.attackBufferTimer > 0) this.attackBufferTimer = Math.max(0, this.attackBufferTimer - dt);
+    if (this.mouseAimTimer > 0) this.mouseAimTimer = Math.max(0, this.mouseAimTimer - dt);
   }
 
   public getMoveVector(): Vec2 {

@@ -89,6 +89,8 @@ export class GameEngine {
   // Camera, Screen Polish & Juice
   private shakeTime = 0;
   private shakeMag = 0;
+  private camOffX = 0;
+  private camOffY = 0;
   private hitstopTimer = 0;
   private roomTransitionAlpha = 0;
   private damageVignette = 0;
@@ -96,6 +98,11 @@ export class GameEngine {
   private bossBannerTimer = 0;
   private bossBannerTitle = '';
   private bossBannerSub = '';
+  private comboChain = 0;
+  private comboChainTimer = 0;
+  private dashRibbonStartX = 0;
+  private dashRibbonStartY = 0;
+  private dashRibbonAlpha = 0;
   private worldTime = 0;
   private elapsedRunSec = 0;
   private hudSyncTimer = 0;
@@ -750,6 +757,11 @@ export class GameEngine {
     if (this.damageVignette > 0) this.damageVignette = Math.max(0, this.damageVignette - dt * 2.1);
     if (this.clearFlash > 0) this.clearFlash = Math.max(0, this.clearFlash - dt * 1.8);
     if (this.bossBannerTimer > 0) this.bossBannerTimer = Math.max(0, this.bossBannerTimer - dt);
+    if (this.dashRibbonAlpha > 0) this.dashRibbonAlpha = Math.max(0, this.dashRibbonAlpha - dt * 4.5);
+    if (this.comboChainTimer > 0) {
+      this.comboChainTimer = Math.max(0, this.comboChainTimer - dt);
+      if (this.comboChainTimer === 0) this.comboChain = 0;
+    }
     if (this.roomTransitionAlpha > 0) this.roomTransitionAlpha = Math.max(0, this.roomTransitionAlpha - dt * 2.8);
 
     if (this.state === 'playing' && this.input.consumePause()) {
@@ -780,6 +792,13 @@ export class GameEngine {
     this.updateVfx(dt);
     this.checkRoomClear(room);
     this.checkDoorTransitions(room);
+
+    // Smooth subtle dynamic camera follow + aim look-ahead
+    const targetCamX = Math.max(-18, Math.min(18, -(this.player.x - ROOM_W * 0.5) * 0.045 - Math.cos(this.player.aimAngle) * 7));
+    const targetCamY = Math.max(-12, Math.min(12, -(this.player.y - ROOM_H * 0.5) * 0.045 - Math.sin(this.player.aimAngle) * 5));
+    const camLerp = Math.min(1, dt * 6.5);
+    this.camOffX += (targetCamX - this.camOffX) * camLerp;
+    this.camOffY += (targetCamY - this.camOffY) * camLerp;
 
     this.hudSyncTimer -= dt;
     if (this.hudSyncTimer <= 0) {
@@ -820,13 +839,16 @@ export class GameEngine {
       } else if (Math.hypot(move.x, move.y) > 0.1) {
         p.aimAngle = Math.atan2(move.y, move.x);
       }
-    } else {
+    } else if (this.input.hasMouseMoved) {
       const m = this.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
       this.input.mouseWorld = m;
       p.aimAngle = Math.atan2(m.y - p.y, m.x - p.x);
+    } else if (Math.hypot(move.x, move.y) > 0.1) {
+      // Before first mouse move, aim smoothly follows keyboard movement direction (zero backward moonwalking!)
+      p.aimAngle = Math.atan2(move.y, move.x);
     }
 
-    // Pneumatic Dash (i-frames + explosive stretch + air ring!)
+    // Pneumatic Dash (i-frames + explosive stretch + aerodynamic ribbon + air ring!)
     if (this.input.consumeDash() && p.dashCooldown <= 0 && p.dashTimer <= 0) {
       const dx = Math.hypot(move.x, move.y) > 0.1 ? move.x : Math.cos(p.aimAngle);
       const dy = Math.hypot(move.x, move.y) > 0.1 ? move.y : Math.sin(p.aimAngle);
@@ -837,8 +859,11 @@ export class GameEngine {
       p.evadeTriggeredThisDash = false;
       p.invulnTimer = Math.max(p.invulnTimer, 0.27);
       p.dashCooldown = def.dashCooldown * p.dashCooldownMult;
-      p.scaleX = 1.3;
-      p.scaleY = 0.76;
+      p.scaleX = 1.24;
+      p.scaleY = 0.8;
+      this.dashRibbonStartX = p.x;
+      this.dashRibbonStartY = p.y - 14;
+      this.dashRibbonAlpha = 0.85;
       if (p.overdriveLevel > 0) {
         p.overdriveTimer = 2.2 + (p.overdriveLevel - 1) * 0.8;
       }
@@ -869,44 +894,44 @@ export class GameEngine {
       p.vy = p.dashDirY * def.dashSpeed;
       p.animState = 'dash';
       p.facingLeft = p.dashDirX < -0.05 ? true : p.dashDirX > 0.05 ? false : p.facingLeft;
-      p.tiltAngle = p.dashDirX * 0.22;
-      p.hopZ = 6;
+      p.tiltAngle = p.dashDirX * 0.16;
+      p.hopZ = 4;
 
       if (Math.random() < 0.82) {
         this.ghosts.push({
           x: p.x,
           y: p.y,
-          frameIdx: 8,
+          frameIdx: 10,
           facingLeft: p.facingLeft,
           tint: def.accentColor,
-          life: 0.18,
-          maxLife: 0.18,
+          life: 0.17,
+          maxLife: 0.17,
         });
       }
       if (p.dashTimer <= 0) {
-        p.scaleX = 1.18;
-        p.scaleY = 0.85;
-        p.vx = p.dashDirX * p.moveSpeed * 0.45;
-        p.vy = p.dashDirY * p.moveSpeed * 0.45;
+        p.scaleX = 1.14;
+        p.scaleY = 0.88;
+        p.vx = p.dashDirX * p.moveSpeed * 0.35;
+        p.vy = p.dashDirY * p.moveSpeed * 0.35;
       }
     } else {
-      // Weighted snappy acceleration & firm ground braking (zero floaty ice-sliding!)
+      // Razor-snappy top-down responsiveness (fast start, crisp zero-drift stop!)
       const inputMag = Math.hypot(move.x, move.y);
       const targetVx = move.x * p.moveSpeed;
       const targetVy = move.y * p.moveSpeed;
 
-      // Detect sharp 180-degree turnaround for tactile skid-stop dust!
+      // Crisp skid-stop dust on sudden 180-degree reversal
       const curSpd = Math.hypot(p.vx, p.vy);
-      if (inputMag > 0.2 && curSpd > p.moveSpeed * 0.55) {
+      if (inputMag > 0.2 && curSpd > p.moveSpeed * 0.6) {
         const dot = (p.vx * move.x + p.vy * move.y) / (curSpd * inputMag);
-        if (dot < -0.55) {
+        if (dot < -0.6) {
           this.spawnDustBurst(p.x, p.y + 11, 4, 'rgba(216, 204, 182, 0.72)');
-          p.scaleX = 1.1;
-          p.scaleY = 0.91;
+          p.scaleX = 1.07;
+          p.scaleY = 0.94;
         }
       }
 
-      const rate = inputMag > 0.05 ? 2550 : 2850;
+      const rate = inputMag > 0.05 ? 3900 : 4400;
       const maxDelta = rate * dt;
       const dvx = targetVx - p.vx;
       const dvy = targetVy - p.vy;
@@ -919,60 +944,62 @@ export class GameEngine {
         p.vy += (dvy / dLen) * maxDelta;
       }
 
-      p.facingLeft = Math.cos(p.aimAngle) < 0;
+      // Natural facing: face movement direction while running freely; face aim cursor while attacking or actively aiming!
+      const activelyAiming =
+        p.attackAnimTimer > 0 ||
+        this.input.isAttackHeld() ||
+        (this.input.hasMouseMoved && this.input.mouseAimTimer > 0);
+      if (activelyAiming) {
+        p.facingLeft = Math.cos(p.aimAngle) < 0;
+      } else if (Math.abs(move.x) > 0.08) {
+        p.facingLeft = move.x < 0;
+      }
     }
 
     this.moveWithCollision(p, p.vx * dt, p.vy * dt, room, p.dashTimer > 0);
 
-    // ZERO-SKATING DISTANCE-LOCKED GAIT: advance run cycle STRICTLY by real pixels moved on floor!
+    // MATHEMATICALLY GROUND-PINNED 8-FRAME ELLIPTICAL GAIT:
+    // Full 2-step cycle = 50px (25px per step), matching the exact visual boot travel of our 78px sprite -> ZERO SKATING!
     const movedDx = p.x - oldX;
     const movedDy = p.y - oldY;
     const actualDist = Math.hypot(movedDx, movedDy);
     const actualSpeed = actualDist / Math.max(0.001, dt);
 
     if (p.dashTimer <= 0) {
-      const moving = actualSpeed > 28;
-      const targetTilt = moving ? (movedDx / Math.max(0.001, actualDist)) * 0.12 : 0;
-      p.tiltAngle += (targetTilt - p.tiltAngle) * Math.min(1, dt * 16);
+      const moving = actualSpeed > 24;
+      // Let the baked 8-frame elliptical animation drive natural hip bob & sprint lean cleanly (no double-bounce!)
+      p.tiltAngle += (0 - p.tiltAngle) * Math.min(1, dt * 18);
+      p.hopZ = 0;
 
       if (p.hurtTimer > 0) {
         p.animState = 'hurt';
-        p.hopZ = 0;
       } else if (p.attackAnimTimer > 0) {
         p.animState = 'attack';
-        p.hopZ = Math.sin((p.attackAnimTimer / 0.2) * Math.PI) * 3.2;
       } else if (moving) {
         p.animState = 'move';
-        // Reverse stride cleanly when backpedaling/kiting opposite to aim facing!
+        // Only reverse leg cycle when actively firing/kiting backwards opposite to aim facing
         const facingDir = p.facingLeft ? -1 : 1;
-        const backpedaling = movedDx * facingDir < -0.5;
-        p.strideDist += backpedaling ? -actualDist : actualDist;
+        const kitingBack = this.input.isAttackHeld() && movedDx * facingDir < -0.6;
+        p.strideDist += kitingBack ? -actualDist : actualDist;
         p.stepAccumulator += actualDist;
 
-        // Sync hop arc subtly with exact 6-frame cycle (baked lift frames + smooth micro-arc)
-        const strideNorm = (((p.strideDist % 84) + 84) % 84) / 84;
-        p.hopZ = Math.abs(Math.sin(strideNorm * Math.PI * 2)) * 2.4;
-
-        // Exact footplant event every 42px walked (zero desync between legs, footprints, dust & SFX!)
-        if (p.stepAccumulator >= 42) {
-          p.stepAccumulator -= 42;
+        // Exact footplant every 25px walked (2 steps per 50px full 8-frame cycle!)
+        if (p.stepAccumulator >= 25) {
+          p.stepAccumulator -= 25;
           p.lastStepFoot = 1 - p.lastStepFoot;
-          p.scaleX = 1.05;
-          p.scaleY = 0.95;
           const moveAng = Math.atan2(movedDy, movedDx);
           const sideSign = p.lastStepFoot === 0 ? -1 : 1;
           const footX = p.x + Math.cos(moveAng + Math.PI / 2) * 5 * sideSign;
           const footY = p.y + 10 + Math.sin(moveAng + Math.PI / 2) * 3 * sideSign;
-          this.footprints.push({ x: footX, y: footY, angle: moveAng, life: 2.6, maxLife: 2.6 });
+          this.footprints.push({ x: footX, y: footY, angle: moveAng, life: 2.5, maxLife: 2.5 });
           if (this.footprints.length > 36) this.footprints.shift();
           this.audio.playStep(this.floor?.biome.id);
-          // Directional heel-push dust puff kicked strictly behind boot!
-          this.spawnSparkDirectional(footX, footY, moveAng + Math.PI + (Math.random() - 0.5) * 0.5, 42 + Math.random() * 35, 'rgba(206,194,172,0.72)');
+          // Crisp tiny heel-push dust puff right where boot pushes off stone
+          this.spawnSparkDirectional(footX, footY, moveAng + Math.PI + (Math.random() - 0.5) * 0.45, 34 + Math.random() * 26, 'rgba(206,194,172,0.68)');
         }
       } else {
         p.animState = 'idle';
-        p.hopZ = 0;
-        p.stepAccumulator = 24; // prime next first step cleanly upon moving!
+        p.stepAccumulator = 14;
       }
     }
 
@@ -1155,6 +1182,8 @@ export class GameEngine {
 
     e.hp -= dmg;
     e.hurtFlash = 0.14;
+    this.comboChain++;
+    this.comboChainTimer = 3.5;
     e.scaleX = 1.22;
     e.scaleY = 0.82;
     e.tiltAngle = Math.cos(hitAngle) * 0.22;
@@ -1202,18 +1231,19 @@ export class GameEngine {
       this.runEnemiesDefeated++;
       this.save.incrementStat('enemiesDefeated', 1);
 
+      const chainBonus = this.comboChain >= 10 ? 1.3 : this.comboChain >= 5 ? 1.15 : 1.0;
       const p = this.player!;
       if (e.isBoss) {
         this.runBossesDefeated++;
         this.save.incrementStat('bossesDefeated', 1);
-        const bossSalvage = Math.round((85 + this.currentBiomeIndex * 45) * p.salvageMult);
+        const bossSalvage = Math.round((85 + this.currentBiomeIndex * 45) * p.salvageMult * chainBonus);
         for (let i = 0; i < 6; i++) {
           this.spawnPickup('salvage', e.x, e.y, Math.round(bossSalvage / 6));
         }
         this.spawnPickup('repair', e.x - 28, e.y + 12, 45);
         this.spawnPickup('armor', e.x + 28, e.y + 12, 30);
       } else {
-        const dropVal = Math.round((e.isElite ? 26 : 10 + this.currentBiomeIndex * 3) * p.salvageMult);
+        const dropVal = Math.round((e.isElite ? 26 : 10 + this.currentBiomeIndex * 3) * p.salvageMult * chainBonus);
         this.spawnPickup('salvage', e.x, e.y, dropVal);
         if (e.isElite) {
           this.spawnPickup(Math.random() < 0.6 ? 'repair' : 'armor', e.x + 12, e.y, 25);
@@ -2222,8 +2252,8 @@ export class GameEngine {
   private screenToWorld(sx: number, sy: number): { x: number; y: number } {
     const { scale, ox, oy } = this.getCanvasTransform();
     return {
-      x: (sx - ox) / Math.max(0.01, scale),
-      y: (sy - oy) / Math.max(0.01, scale),
+      x: (sx - ox) / Math.max(0.01, scale) - this.camOffX,
+      y: (sy - oy) / Math.max(0.01, scale) - this.camOffY,
     };
   }
 
@@ -2266,7 +2296,7 @@ export class GameEngine {
     }
 
     ctx.save();
-    ctx.translate(ox + sx * scale, oy + sy * scale);
+    ctx.translate(ox + (sx + this.camOffX) * scale, oy + (sy + this.camOffY) * scale);
     ctx.scale(scale, scale);
 
     // Outer recessed architectural border shadow framing the chamber
@@ -2279,10 +2309,16 @@ export class GameEngine {
 
     const biome = this.floor.biome;
 
-    // 1. Floor Tiles (15x9 interior)
+    // 1. Floor Tiles (15x9 interior) + Cistern water caustics shimmer / Foundry steam wisps
     for (let r = 1; r < ROOM_ROWS - 1; r++) {
       for (let c = 1; c < ROOM_COLS - 1; c++) {
-        this.assets.drawBiomeTile(ctx, biome.id, room.floorPattern[r][c], c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        const tIdx = room.floorPattern[r][c];
+        this.assets.drawBiomeTile(ctx, biome.id, tIdx, c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        if (biome.id === 'cistern' && tIdx === 1) {
+          const sh = 0.08 + 0.07 * Math.sin(this.worldTime * 3.2 + c * 1.1 + r * 0.9);
+          ctx.fillStyle = `rgba(116, 224, 238, ${sh})`;
+          ctx.fillRect(c * TILE_SIZE + 8, r * TILE_SIZE + 8, TILE_SIZE - 16, TILE_SIZE - 16);
+        }
       }
     }
 
@@ -2418,6 +2454,22 @@ export class GameEngine {
     drawList.sort((a, b) => a.sortY - b.sortY);
     for (const item of drawList) item.draw();
 
+    // Aerodynamic translucent Dash Ribbon trailing behind hero!
+    if (this.dashRibbonAlpha > 0.02) {
+      ctx.save();
+      const grad = ctx.createLinearGradient(this.dashRibbonStartX, this.dashRibbonStartY, this.player.x, this.player.y - 14);
+      grad.addColorStop(0, 'rgba(246, 212, 128, 0)');
+      grad.addColorStop(1, `rgba(246, 218, 142, ${this.dashRibbonAlpha * 0.45})`);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 24 * this.dashRibbonAlpha;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(this.dashRibbonStartX, this.dashRibbonStartY);
+      ctx.lineTo(this.player.x, this.player.y - 14);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 9. Procedural Ribbon Slashes, Shockwaves, Projectile Trails & Shaped Particles
     this.drawSlashesAndRings(ctx);
     this.drawProjectilesWithTrails(ctx);
@@ -2499,6 +2551,35 @@ export class GameEngine {
       ctx.fillStyle = '#CFC6B4';
       ctx.font = "700 12px 'Plus Jakarta Sans', system-ui, sans-serif";
       ctx.fillText(this.bossBannerSub.toUpperCase(), ROOM_W / 2, by + 49);
+      ctx.restore();
+    }
+
+    // Low-HP subtle crimson corner alert pulse (< 28% HP)
+    if (this.player.alive && this.player.hp / Math.max(1, this.player.maxHp) < 0.28) {
+      const lowPulse = 0.14 + 0.1 * Math.sin(this.worldTime * 6.5);
+      const lg = ctx.createRadialGradient(ROOM_W / 2, ROOM_H / 2, ROOM_H * 0.36, ROOM_W / 2, ROOM_H / 2, ROOM_W * 0.62);
+      lg.addColorStop(0, 'rgba(195, 36, 28, 0)');
+      lg.addColorStop(1, `rgba(195, 36, 28, ${lowPulse})`);
+      ctx.fillStyle = lg;
+      ctx.fillRect(0, 0, ROOM_W, ROOM_H);
+    }
+
+    // Sleek On-Canvas Combo Chain Badge (3x+ Hits)
+    if (this.comboChain >= 3 && this.state === 'playing') {
+      ctx.save();
+      const pop = Math.min(1.15, 0.92 + (this.comboChainTimer / 3.5) * 0.18);
+      ctx.translate(ROOM_W - 88, ROOM_H - 36);
+      ctx.scale(pop, pop);
+      ctx.fillStyle = 'rgba(20, 24, 32, 0.88)';
+      ctx.strokeStyle = this.comboChain >= 8 ? '#FF9F38' : '#E8B64C';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-62, -17, 124, 34);
+      ctx.strokeRect(-62, -17, 124, 34);
+      ctx.fillStyle = this.comboChain >= 8 ? '#FFC966' : '#F8ECD0';
+      ctx.font = "900 15px 'Cinzel', Georgia, serif";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${this.comboChain}× CHAIN`, 0, 0);
       ctx.restore();
     }
 
@@ -3029,17 +3110,38 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 12-Frame True Distance-Locked Animation Mapping:
-    // [0..1] idle, [2..7] 6-frame alternating run cycle, [8] dash, [9] attack, [10] hurt, [11] death
+    // Sleek diegetic brass directional aim pointer orbiting subtly around hero's front
+    if (p.alive && this.state === 'playing') {
+      ctx.save();
+      const px = p.x + Math.cos(p.aimAngle) * 32;
+      const py = p.y - 6 + Math.sin(p.aimAngle) * 24;
+      ctx.translate(px, py);
+      ctx.rotate(p.aimAngle);
+      ctx.fillStyle = p.evadeBonusTimer > 0 ? '#7CE2FF' : 'rgba(246, 200, 98, 0.85)';
+      ctx.strokeStyle = '#15181F';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(7, 0);
+      ctx.lineTo(-4, -4.5);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-4, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 14-Frame True Ground-Pinned Elliptical Animation Mapping:
+    // [0..1] idle, [2..9] 8-frame anatomically correct alternating run cycle, [10] dash, [11] attack, [12] hurt, [13] death
     let frame = 0;
     let breathY = 1;
-    if (!p.alive) frame = 11;
-    else if (p.animState === 'hurt') frame = 10;
-    else if (p.animState === 'dash') frame = 8;
-    else if (p.animState === 'attack') frame = 9;
+    if (!p.alive) frame = 13;
+    else if (p.animState === 'hurt') frame = 12;
+    else if (p.animState === 'dash') frame = 10;
+    else if (p.animState === 'attack') frame = 11;
     else if (p.animState === 'move') {
-      const cyclePos = ((p.strideDist % 84) + 84) % 84;
-      frame = 2 + Math.min(5, Math.floor((cyclePos / 84) * 6));
+      const cyclePos = ((p.strideDist % 50) + 50) % 50;
+      frame = 2 + Math.min(7, Math.floor((cyclePos / 50) * 8));
     } else {
       frame = Math.floor(p.animTimer * 2.2) % 2 === 0 ? 0 : 1;
       breathY = 1 + Math.sin(p.animTimer * 4.2) * 0.025;

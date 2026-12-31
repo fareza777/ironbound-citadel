@@ -116,8 +116,17 @@ def run_qa():
 
         assert room_changed, "Hero should transition cleanly through an open Start Room doorway!"
 
+        # If we stepped into an Armory or Workshop room, install the module / repair cleanly first!
+        if page.locator("#modal-backdrop").is_visible():
+            if page.locator("[data-upg]").count() > 0:
+                page.locator("[data-upg]").first.click()
+                page.wait_for_timeout(200)
+            elif page.locator("#ws-repair").is_visible():
+                page.click("#ws-repair")
+                page.wait_for_timeout(200)
+
         # Wait for enemies to deploy and engage in live combat!
-        page.wait_for_timeout(750)
+        page.wait_for_timeout(650)
         page.mouse.move(640, 360)
         page.mouse.down()
         page.wait_for_timeout(450)
@@ -129,9 +138,16 @@ def run_qa():
         page.keyboard.up("KeyJ")
         page.screenshot(path=str(OUT_DIR / "qa_desktop_combat.png"))
 
-        # Test Pause modal
+        # Test Pause modal (dismiss any room-clear modal first if triggered)
+        if page.locator("#modal-backdrop").is_visible():
+            if page.locator("[data-upg]").count() > 0:
+                page.locator("[data-upg]").first.click()
+                page.wait_for_timeout(150)
+            elif page.locator("#ws-repair").is_visible():
+                page.click("#ws-repair")
+                page.wait_for_timeout(150)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(220)
         assert "Expedition Paused" in page.locator("#modal-card").inner_text()
         page.click("#pause-resume")
         page.wait_for_timeout(150)
