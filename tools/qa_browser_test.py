@@ -53,6 +53,9 @@ def run_qa():
         overflow = page.evaluate("({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight})")
         iap_visible = page.locator("#btn-remove-ads").is_visible()
         assert not iap_visible, "Remove Ads IAP must be hidden in portal build!"
+        # Verify Skill Medallion & Overclock selector visible
+        assert page.locator("#overclock-select").is_visible(), "Overclock selector should be visible on Title Screen"
+        assert page.locator("#title-hero-skill").is_visible(), "Hero Signature Skill strip should be visible on Title Screen"
         page.screenshot(path=str(OUT_DIR / "qa_desktop_title_light.png"))
 
         # Test Dark Mode toggle
@@ -93,6 +96,7 @@ def run_qa():
         page.click("#btn-play")
         page.wait_for_timeout(550)
         assert page.locator("#hud").is_visible(), "HUD should be visible during play"
+        assert page.locator("#hud-skill-btn").is_visible(), "HUD Signature Skill button should be visible"
         assert not page.locator("#title-screen").is_visible(), "Title screen should hide during play"
         page.screenshot(path=str(OUT_DIR / "qa_desktop_gameplay_start.png"))
 
@@ -116,7 +120,7 @@ def run_qa():
 
         assert room_changed, "Hero should transition cleanly through an open Start Room doorway!"
 
-        # If we stepped into an Armory or Workshop room, install the module / repair cleanly first!
+        # If we stepped into an Armory, Workshop, or Quartermaster Shop room, dismiss cleanly first!
         if page.locator("#modal-backdrop").is_visible():
             if page.locator("[data-upg]").count() > 0:
                 page.locator("[data-upg]").first.click()
@@ -124,27 +128,35 @@ def run_qa():
             elif page.locator("#ws-repair").is_visible():
                 page.click("#ws-repair")
                 page.wait_for_timeout(200)
+            elif page.locator("#close-shop").is_visible():
+                page.click("#close-shop")
+                page.wait_for_timeout(200)
 
-        # Wait for enemies to deploy and engage in live combat!
+        # Wait for enemies to deploy and engage in live combat + cast Q Signature Skill!
         page.wait_for_timeout(650)
         page.mouse.move(640, 360)
         page.mouse.down()
-        page.wait_for_timeout(450)
+        page.wait_for_timeout(320)
         page.mouse.up()
-        page.keyboard.press("Space")
+        page.keyboard.press("KeyQ")
         page.wait_for_timeout(220)
+        page.keyboard.press("Space")
+        page.wait_for_timeout(200)
         page.keyboard.down("KeyJ")
-        page.wait_for_timeout(350)
+        page.wait_for_timeout(320)
         page.keyboard.up("KeyJ")
         page.screenshot(path=str(OUT_DIR / "qa_desktop_combat.png"))
 
-        # Test Pause modal (dismiss any room-clear modal first if triggered)
+        # Test Pause modal (dismiss any room-clear or shop modal first if triggered)
         if page.locator("#modal-backdrop").is_visible():
             if page.locator("[data-upg]").count() > 0:
                 page.locator("[data-upg]").first.click()
                 page.wait_for_timeout(150)
             elif page.locator("#ws-repair").is_visible():
                 page.click("#ws-repair")
+                page.wait_for_timeout(150)
+            elif page.locator("#close-shop").is_visible():
+                page.click("#close-shop")
                 page.wait_for_timeout(150)
         page.keyboard.press("Escape")
         page.wait_for_timeout(220)
@@ -169,6 +181,7 @@ def run_qa():
         assert mpage.locator("#touch-controls").is_visible(), "Touch controls should auto-show on mobile!"
         assert mpage.locator("#touch-attack-btn").is_visible()
         assert mpage.locator("#touch-dash-btn").is_visible()
+        assert mpage.locator("#touch-skill-btn").is_visible(), "Mobile Signature Skill button should be visible!"
         mpage.screenshot(path=str(OUT_DIR / "qa_mobile_landscape.png"))
         mctx.close()
 

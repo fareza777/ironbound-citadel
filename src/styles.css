@@ -340,6 +340,38 @@ h3,
   color: var(--ink);
 }
 
+.skill-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-recess);
+  border: 1px solid var(--border-stone);
+  border-left: 3px solid var(--border-brass);
+  font-size: 0.75rem;
+  line-height: 1.32;
+}
+
+.skill-preview-cap {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  background: var(--gold-soft);
+  border: 1px solid var(--border-brass);
+  color: var(--ink);
+  font-weight: 900;
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+}
+
+.skill-preview-bar strong {
+  color: var(--ink);
+  margin-right: 4px;
+}
+
+.skill-preview-bar span {
+  color: var(--ink-muted);
+}
+
 .offline-strip {
   display: flex;
   align-items: center;
@@ -370,14 +402,26 @@ h3,
 .launch-bar {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
+  gap: 9px;
+}
+
+.launch-selects {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
 }
 
 .biome-field {
-  flex: 1;
+  flex: 1.75;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.overclock-field {
+  flex: 0.72;
 }
 
 .biome-field label {
@@ -390,13 +434,13 @@ h3,
 
 .biome-field select {
   width: 100%;
-  padding: 10px 11px;
+  padding: 10px 8px;
   border: 1.5px solid var(--border-stone);
   background: var(--bg-recess);
   color: var(--ink);
   font-family: inherit;
   font-weight: 700;
-  font-size: 0.86rem;
+  font-size: 0.82rem;
   cursor: pointer;
 }
 
@@ -453,9 +497,9 @@ h3,
 }
 
 .play-cta {
-  padding: 12px 22px;
-  font-size: 0.96rem;
-  letter-spacing: 0.07em;
+  padding: 12px 17px;
+  font-size: 0.9rem;
+  letter-spacing: 0.06em;
   box-shadow: 0 6px 18px rgba(191, 90, 34, 0.38);
   white-space: nowrap;
 }
@@ -752,7 +796,8 @@ h3,
 
 .hud-counters {
   display: flex;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .hud-token {
@@ -761,11 +806,113 @@ h3,
   gap: 6px;
   background: var(--hud-plate);
   border: 1.5px solid var(--hud-border);
-  padding: 4px 11px;
+  padding: 4px 10px;
   clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
   font-size: 0.82rem;
   font-weight: 800;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+
+.hud-synergy-token {
+  border-color: var(--gold);
+  background: linear-gradient(180deg, rgba(246, 206, 98, 0.25), var(--hud-plate));
+}
+
+.hud-oc-badge {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+}
+
+.hud-skill-btn {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 242px;
+  padding: 6px 10px;
+  background: var(--hud-plate);
+  border: 1.5px solid var(--border-stone);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  opacity: 0.84;
+  transition: border-color 0.14s, opacity 0.14s, transform 0.1s;
+}
+
+.hud-skill-btn.ready {
+  border-color: var(--border-brass);
+  opacity: 1;
+  box-shadow: 0 0 12px rgba(232, 178, 66, 0.34), 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.hud-skill-btn.ready:hover {
+  transform: translateY(-1px);
+}
+
+.skill-key-cap {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--gold-soft);
+  border: 1.5px solid var(--border-brass);
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.76rem;
+  font-weight: 900;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.skill-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.skill-name {
+  font-size: 0.71rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.skill-track {
+  height: 6px;
+  background: rgba(18, 22, 28, 0.36);
+  border: 1px solid rgba(18, 22, 28, 0.55);
+  overflow: hidden;
+}
+
+.skill-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #279964 0%, #5ce09e 100%);
+  transition: width 0.09s linear;
+}
+
+.skill-cd {
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: var(--good);
+  min-width: 28px;
+  text-align: right;
+}
+
+.hud-skill-btn:not(.ready) .skill-cd {
+  color: var(--ink-muted);
+}
+
+.hud-skill-btn:not(.ready) .skill-fill {
+  background: linear-gradient(90deg, #8b6a2c 0%, #cf9d40 100%);
 }
 
 .hud-top-center {
@@ -992,10 +1139,38 @@ h3,
 }
 
 .dash-medallion {
-  width: 66px;
-  height: 66px;
+  width: 64px;
+  height: 64px;
   background: radial-gradient(circle at 35% 30%, #3d7aa3, #1e4663);
-  font-size: 0.66rem;
+  font-size: 0.65rem;
+}
+
+.skill-medallion {
+  width: 62px;
+  height: 62px;
+  background: radial-gradient(circle at 35% 30%, #36a470, #1c5f40);
+  font-size: 0.64rem;
+}
+
+.skill-medallion.cooling {
+  opacity: 0.56;
+  filter: grayscale(0.45);
+}
+
+.synergy-badge {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 2px 7px;
+  background: var(--gold-soft);
+  border: 1px solid var(--border-brass);
+  color: var(--accent-deep);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+[data-theme='dark'] .synergy-badge {
+  color: var(--gold);
 }
 
 /* ==================== CRAFTED ARCHITECTURAL MODALS ==================== */
@@ -1342,8 +1517,15 @@ h3,
   .narrative-text {
     display: none;
   }
+  .skill-preview-bar {
+    display: none;
+  }
   .keyart-frame {
     display: none;
+  }
+  .hud-skill-btn {
+    width: 190px;
+    padding: 4px 8px;
   }
   .stat-cell {
     padding: 4px;

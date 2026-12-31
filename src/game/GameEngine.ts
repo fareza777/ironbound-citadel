@@ -6,11 +6,12 @@ import type {
   FloorMap,
   HeroId,
   RoomData,
+  RoomObstacle,
   RunSummary,
   ThemeMode,
   UpgradeDef,
 } from '../types';
-import { BIOMES, BIOME_ORDER, HERO_LOADOUTS, TACTICAL_UPGRADES } from '../data/GameData';
+import { BIOMES, BIOME_ORDER, BLUEPRINT_SYNERGIES, HERO_LOADOUTS, TACTICAL_UPGRADES } from '../data/GameData';
 import { generateFloor, ROOM_COLS, ROOM_H, ROOM_ROWS, ROOM_W, TILE_SIZE } from '../world/DungeonGenerator';
 import type { AssetLoader } from '../engine/AssetLoader';
 import type { AudioEngine } from '../audio/AudioEngine';
@@ -29,6 +30,8 @@ import type {
   PlayerEntity,
   ProjectileEntity,
   SlashEffect,
+  ThermalZoneEntity,
+  TurretEntity,
 } from './Entities';
 
 export interface HudSnapshot {
@@ -37,7 +40,12 @@ export interface HudSnapshot {
   armor: number;
   maxArmor: number;
   dashReadyRatio: number;
+  skillReadyRatio: number;
+  skillName: string;
+  skillCooldownLeft: number;
   comboStep: number;
+  overclockLevel: number;
+  synergyCount: number;
   biomeIndex: number;
   biomeName: string;
   roomType: string;
@@ -58,8 +66,9 @@ export interface HudSnapshot {
 
 export interface GameCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
-  onUpgradeChoice: (choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge') => void;
+  onUpgradeChoice: (choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge' | 'shop') => void;
   onWorkshopOpen: (playerHp: number, playerMaxHp: number) => void;
+  onShopOpen: (runSalvage: number, purchases: { repair: boolean; armor: boolean; module: boolean }) => void;
   onOfferRevive: (summary: RunSummary) => void;
   onRunEnded: (summary: RunSummary) => void;
   onToast: (message: string) => void;
@@ -86,13 +95,20 @@ export class GameEngine {
   public menuPreviewBiome: BiomeId = 'sandstone';
   public menuPreviewHero: HeroId = 'vanguard';
 
-  // Camera, Screen Polish & Juice
+  // Camera, Slow-Mo Finale, Screen Polish & Juice
   private shakeTime = 0;
   private shakeMag = 0;
   private camOffX = 0;
   private camOffY = 0;
   private hitstopTimer = 0;
+  private slowMoTimer = 0;
+  private bossFinaleBursts = 0;
+  private bossFinaleX = 0;
+  private bossFinaleY = 0;
   private roomTransitionAlpha = 0;
+  private biomeBannerTimer = 0;
+  private biomeBannerName = '';
+  private biomeBannerSub = '';
   private damageVignette = 0;
   private clearFlash = 0;
   private bossBannerTimer = 0;
@@ -105,20 +121,26 @@ export class GameEngine {
   private dashRibbonAlpha = 0;
   private worldTime = 0;
   private elapsedRunSec = 0;
+  private roomElapsedSec = 0;
+  private roomTookDamage = false;
   private hudSyncTimer = 0;
   private nextEntityId = 1;
 
   // World & Run State
   public floor: FloorMap | null = null;
   public currentBiomeIndex = 0;
+  public overclockLevel = 0;
   public player: PlayerEntity | null = null;
   public enemies: EnemyEntity[] = [];
   public pickups: PickupEntity[] = [];
+  private turrets: TurretEntity[] = [];
+  private thermalZones: ThermalZoneEntity[] = [];
   private ghosts: GhostTrail[] = [];
   private footprints: FootprintDecal[] = [];
   private roomDecals: Map<string, FloorDecal[]> = new Map();
   private ambientMotes: AmbientMote[] = [];
   public installedUpgrades: Record<string, number> = {};
+  public activeSynergies: Set<string> = new Set();
 
   // Run counters
   private runSalvage = 0;
@@ -126,13 +148,14 @@ export class GameEngine {
   private runEnemiesDefeated = 0;
   private runBossesDefeated = 0;
   private hazardClock = 0;
-  private pendingUpgradeSource: 'room' | 'armory' | 'challenge' = 'room';
+  private pendingUpgradeSource: 'room' | 'armory' | 'challenge' | 'shop' = 'room';
 
   // Zero-GC Object Pools
   private projectiles = new ObjectPool<ProjectileEntity>(
     () => ({
       active: false,
       fromPlayer: false,
+      isShrapnel: false,
       x: 0,
       y: 0,
       prevX: 0,
@@ -150,7 +173,7 @@ export class GameEngine {
       bouncesLeft: 0,
       pierceBossBonus: 0,
     }),
-    140
+    160
   );
 
   private particles = new ObjectPool<ParticleEntity>(
@@ -160,6 +183,9 @@ export class GameEngine {
       y: 0,
       vx: 0,
       vy: 0,
+      z: 0,
+      vz: 0,
+      bounces: 0,
       size: 6,
       color: '#fff',
       life: 0,
@@ -169,7 +195,7 @@ export class GameEngine {
       angle: 0,
       spin: 0,
     }),
-    260
+    300
   );
 
   private slashes = new ObjectPool<SlashEffect>(
@@ -187,7 +213,7 @@ export class GameEngine {
       life: 0,
       maxLife: 0.18,
     }),
-    32
+    36
   );
 
   private floatTexts = new ObjectPool<FloatingText>(
@@ -204,7 +230,7 @@ export class GameEngine {
       life: 0,
       maxLife: 0.72,
     }),
-    56
+    60
   );
 
   private lastTimestamp = 0;
@@ -264,7 +290,7 @@ export class GameEngine {
 
   private initAmbientMotes(biome: BiomeId): void {
     this.ambientMotes = [];
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 36; i++) {
       const vx =
         biome === 'obsidian' ? -42 - Math.random() * 48 : biome === 'sandstone' ? 16 + Math.random() * 24 : (Math.random() - 0.5) * 18;
       const vy =
@@ -293,9 +319,11 @@ export class GameEngine {
     }
   }
 
-  public startNewRun(heroId: HeroId, startBiomeIdx = 0): void {
+  public startNewRun(heroId: HeroId, startBiomeIdx = 0, overclock = 0): void {
     this.currentBiomeIndex = Math.max(0, Math.min(BIOME_ORDER.length - 1, startBiomeIdx));
+    this.overclockLevel = Math.max(0, Math.min(5, overclock));
     this.installedUpgrades = {};
+    this.activeSynergies.clear();
     this.roomDecals.clear();
     this.runSalvage = 0;
     this.runRoomsCleared = 0;
@@ -305,6 +333,9 @@ export class GameEngine {
     this.hazardClock = 0;
     this.damageVignette = 0;
     this.clearFlash = 0;
+    this.slowMoTimer = 0;
+    this.comboChain = 0;
+    this.comboChainTimer = 0;
 
     this.save.incrementStat('runsStarted', 1);
     this.save.incrementStat('highestBiome', this.currentBiomeIndex + 1);
@@ -324,7 +355,8 @@ export class GameEngine {
     const spdMult = 1 + (meta.pneumatic_springs || 0) * 0.06;
     const dashCdMult = Math.max(0.5, 1 - (meta.pneumatic_springs || 0) * 0.08);
     const bonusArmor = (meta.aegis_plates || 0) * 15;
-    const salvageMult = 1 + (meta.salvage_extractor || 0) * 0.15;
+    const ocSalvageBonus = 1 + this.overclockLevel * 0.25;
+    const salvageMult = (1 + (meta.salvage_extractor || 0) * 0.15) * ocSalvageBonus;
 
     const maxHp = Math.round(def.maxHp + bonusHp);
     const maxArmor = Math.round(def.armor + bonusArmor);
@@ -362,6 +394,10 @@ export class GameEngine {
       dashCooldown: 0,
       dashDirX: 1,
       dashDirY: 0,
+      skillCooldown: 0,
+      skillMaxCooldown: def.skill.cooldown,
+      whirlwindTimer: 0,
+      whirlwindTick: 0,
       invulnTimer: 0.4,
       hurtTimer: 0,
       overdriveTimer: 0,
@@ -400,26 +436,32 @@ export class GameEngine {
     this.save.incrementStat('highestBiome', biomeIdx + 1);
     this.save.save();
 
+    const roman = ['I', 'II', 'III', 'IV'][biomeIdx] || String(biomeIdx + 1);
+    this.biomeBannerName = `WING ${roman} — ${biome.name.toUpperCase()}`;
+    this.biomeBannerSub =
+      this.overclockLevel > 0
+        ? `${biome.subtitle}  •  OVERCLOCK ${this.overclockLevel}`
+        : biome.subtitle;
+    this.biomeBannerTimer = 2.4;
+
     if (this.player) {
       this.player.x = ROOM_W / 2;
       this.player.y = ROOM_H / 2 + 12;
       this.player.armor = Math.min(this.player.maxArmor, this.player.armor + 15);
     }
     this.enterRoom(this.floor.startId, null);
-    this.cb.onToast(`Entered Biome ${biomeIdx + 1}: ${biome.name}`);
   }
 
   private getOrCreateDecals(roomId: string, biomeId: BiomeId): FloorDecal[] {
     let list = this.roomDecals.get(roomId);
     if (list) return list;
     list = [];
-    // Seed crisp environmental weathering details (stone cracks, moss corners, scattered bolts/grime)
-    const count = 11;
+    const count = 12;
     for (let i = 0; i < count; i++) {
       const x = PLAY_MIN_X + 28 + Math.random() * (PLAY_MAX_X - PLAY_MIN_X - 56);
       const y = PLAY_MIN_Y + 28 + Math.random() * (PLAY_MAX_Y - PLAY_MIN_Y - 56);
       if (biomeId === 'cistern' && i % 2 === 0) {
-        list.push({ kind: 'moss', x, y, radius: 14 + Math.random() * 14, angle: Math.random() * Math.PI * 2, color: '#4B7B49', alpha: 0.24 });
+        list.push({ kind: 'moss', x, y, radius: 15 + Math.random() * 14, angle: Math.random() * Math.PI * 2, color: '#4B7B49', alpha: 0.25 });
       } else if (biomeId === 'foundry' && i % 2 === 0) {
         list.push({ kind: 'oil', x, y, radius: 14 + Math.random() * 12, angle: Math.random() * Math.PI, color: '#1E222A', alpha: 0.24 });
       } else {
@@ -434,7 +476,7 @@ export class GameEngine {
     const room = this.getCurrentRoom();
     if (!room || !this.floor) return;
     const list = this.getOrCreateDecals(room.id, this.floor.biome.id);
-    if (list.length > 52) list.splice(11, 1); // preserve base environmental decals
+    if (list.length > 56) list.splice(12, 1);
     list.push({ kind, x, y, radius, angle: Math.random() * Math.PI * 2, color, alpha });
   }
 
@@ -448,13 +490,17 @@ export class GameEngine {
     this.getOrCreateDecals(room.id, this.floor.biome.id);
     this.enemies = [];
     this.pickups = [];
+    this.turrets = [];
+    this.thermalZones = [];
     this.ghosts = [];
     this.footprints = [];
     this.projectiles.clear();
     this.particles.clear();
     this.slashes.clear();
-    this.roomTransitionAlpha = 0.68;
+    this.roomTransitionAlpha = 0.65;
     this.bossBannerTimer = 0;
+    this.roomElapsedSec = 0;
+    this.roomTookDamage = false;
 
     if (enteredFrom === 'north') {
       this.player.x = ROOM_W / 2;
@@ -475,6 +521,8 @@ export class GameEngine {
       this.pickups.push({ id: this.nextEntityId++, kind: 'upgrade_pedestal', x: ROOM_W / 2, y: ROOM_H / 2, vx: 0, vy: 0, value: 0, bobPhase: 0, collected: false });
     } else if (room.type === 'workshop' && !room.workshopUsed) {
       this.pickups.push({ id: this.nextEntityId++, kind: 'workshop_bench', x: ROOM_W / 2, y: ROOM_H / 2, vx: 0, vy: 0, value: 0, bobPhase: 0, collected: false });
+    } else if (room.type === 'shop') {
+      this.pickups.push({ id: this.nextEntityId++, kind: 'shop_counter', x: ROOM_W / 2, y: ROOM_H / 2, vx: 0, vy: 0, value: 0, bobPhase: 0, collected: false });
     } else if (room.type === 'boss' && room.cleared) {
       this.spawnNextBiomePortal();
     }
@@ -517,7 +565,9 @@ export class GameEngine {
 
   private spawnRoomWave(biome: BiomeDef, count: number, includeElite: boolean): void {
     const archetypes: EnemyArchetype[] = ['melee', 'ranged', 'tank', 'rusher'];
-    const diff = biome.difficultyScale;
+    const diff = biome.difficultyScale * (1 + this.overclockLevel * 0.22);
+    const dmgScale = 1 + this.overclockLevel * 0.14;
+    const spdScale = 1 + this.overclockLevel * 0.05;
 
     for (let i = 0; i < count; i++) {
       const arch = archetypes[i % archetypes.length === 0 && i > 0 ? Math.floor(Math.random() * 4) : i % 4];
@@ -531,7 +581,7 @@ export class GameEngine {
       };
       const st = baseStats[arch];
       const hp = Math.round(st.hp * diff * (isElite ? 1.55 : 1));
-      const dmg = Math.round(st.dmg * (0.88 + diff * 0.28) * (isElite ? 1.2 : 1));
+      const dmg = Math.round(st.dmg * (0.88 + biome.difficultyScale * 0.28) * dmgScale * (isElite ? 1.2 : 1));
 
       this.enemies.push({
         id: this.nextEntityId++,
@@ -551,7 +601,7 @@ export class GameEngine {
         drawSize: isElite ? Math.round(st.draw * 1.18) : st.draw,
         hp,
         maxHp: hp,
-        speed: st.spd * (1 + biome.index * 0.06),
+        speed: st.spd * (1 + biome.index * 0.06) * spdScale,
         damage: dmg,
         facingLeft: pos.x > (this.player?.x ?? ROOM_W / 2),
         aimAngle: 0,
@@ -561,8 +611,11 @@ export class GameEngine {
         animPhase: Math.random() * Math.PI * 2,
         state: 'spawn',
         stateTimer: 0.46 + Math.random() * 0.2,
+        telegraphMax: 0.5,
+        stunTimer: 0,
         attackCooldown: 0.6 + Math.random() * 0.7,
         hurtFlash: 0,
+        killFlash: 0,
         deathTimer: 0,
         patternIndex: 0,
         chargeDirX: 0,
@@ -573,7 +626,7 @@ export class GameEngine {
   }
 
   private spawnBoss(biome: BiomeDef): void {
-    const diff = biome.difficultyScale;
+    const diff = biome.difficultyScale * (1 + this.overclockLevel * 0.24);
     const hp = Math.round(520 * diff);
     const bx = ROOM_W / 2;
     const by = ROOM_H / 2 - 20;
@@ -598,8 +651,8 @@ export class GameEngine {
       drawSize: 152,
       hp,
       maxHp: hp,
-      speed: 112 + biome.index * 10,
-      damage: Math.round(20 + biome.index * 6),
+      speed: (112 + biome.index * 10) * (1 + this.overclockLevel * 0.05),
+      damage: Math.round((20 + biome.index * 6) * (1 + this.overclockLevel * 0.14)),
       facingLeft: spawnX > px,
       aimAngle: 0,
       scaleX: 0.8,
@@ -608,8 +661,11 @@ export class GameEngine {
       animPhase: 0,
       state: 'spawn',
       stateTimer: 0.75,
+      telegraphMax: 0.7,
+      stunTimer: 0,
       attackCooldown: 1.0,
       hurtFlash: 0,
+      killFlash: 0,
       deathTimer: 0,
       patternIndex: 0,
       chargeDirX: 0,
@@ -625,7 +681,7 @@ export class GameEngine {
     return this.floor.rooms.get(this.floor.currentRoomId) || null;
   }
 
-  // ============== UPGRADES, WORKSHOP & REVIVE ==============
+  // ============== UPGRADES, SYNERGIES, WORKSHOP, SHOP & REVIVE ==============
 
   public rollUpgradeChoices(count = 3): UpgradeDef[] {
     const eligible = TACTICAL_UPGRADES.filter((u) => (this.installedUpgrades[u.id] || 0) < u.maxStacks);
@@ -664,8 +720,20 @@ export class GameEngine {
       case 'gyro_stabilizer': p.rangeMult += 0.18; break;
     }
 
+    // Check Mechanical Blueprint Synergies!
+    for (const syn of BLUEPRINT_SYNERGIES) {
+      if (this.activeSynergies.has(syn.id)) continue;
+      if ((this.installedUpgrades[syn.requires[0]] || 0) > 0 && (this.installedUpgrades[syn.requires[1]] || 0) > 0) {
+        this.activeSynergies.add(syn.id);
+        this.audio.playSynergyUnlock();
+        this.spawnShockwave(p.x, p.y, 130, '#FFD45E');
+        this.spawnFloatText(p.x, p.y - 48, `SYNERGY: ${syn.name.toUpperCase()}!`, '#FFD45E', 1.25, true);
+        this.cb.onToast(`BLUEPRINT SYNERGY UNLOCKED — ${syn.name}: ${syn.description}`);
+      }
+    }
+
     const room = this.getCurrentRoom();
-    if (room) room.rewardClaimed = true;
+    if (room && this.pendingUpgradeSource !== 'shop') room.rewardClaimed = true;
     this.audio.playPickup();
     this.spawnShockwave(p.x, p.y, 92, '#F2C15B');
     this.spawnSparks(p.x, p.y - 16, 12, '#FFE082');
@@ -691,6 +759,42 @@ export class GameEngine {
       this.spawnShockwave(this.player.x, this.player.y, 95, '#F2B84B');
     }
     this.audio.playPickup();
+    this.state = 'playing';
+    this.pushHud();
+  }
+
+  public buyShopItem(item: 'repair' | 'armor' | 'module'): boolean {
+    const room = this.getCurrentRoom();
+    const p = this.player;
+    if (!room || !p) return false;
+    const costs = { repair: 25, armor: 30, module: 45 };
+    const cost = costs[item];
+    if (room.shopPurchases[item] || this.runSalvage < cost) return false;
+
+    this.runSalvage -= cost;
+    room.shopPurchases[item] = true;
+    this.audio.playPickup();
+
+    if (item === 'repair') {
+      const heal = Math.round(p.maxHp * 0.45);
+      p.hp = Math.min(p.maxHp, p.hp + heal);
+      this.spawnFloatText(p.x, p.y - 36, `+${heal} HP`, '#3EC474', 1.1, false);
+    } else if (item === 'armor') {
+      p.maxArmor += 20;
+      p.armor = Math.min(p.maxArmor, p.armor + 35);
+      this.spawnFloatText(p.x, p.y - 36, '+35 BARRIER ARMOR', '#5EB2E8', 1.1, false);
+    } else {
+      // Trigger guaranteed Tactical Upgrade choice!
+      this.pendingUpgradeSource = 'shop';
+      this.cb.onUpgradeChoice(this.rollUpgradeChoices(3), 'shop');
+      return true;
+    }
+
+    this.pushHud();
+    return true;
+  }
+
+  public closeShop(): void {
     this.state = 'playing';
     this.pushHud();
   }
@@ -737,6 +841,7 @@ export class GameEngine {
       victory,
       biomeReached: this.currentBiomeIndex + 1,
       biomeName: biome.name,
+      overclockLevel: this.overclockLevel,
       roomsCleared: this.runRoomsCleared,
       enemiesDefeated: this.runEnemiesDefeated,
       bossesDefeated: this.runBossesDefeated,
@@ -748,21 +853,43 @@ export class GameEngine {
 
   // ============== MAIN UPDATE LOOP ==============
 
-  private update(dt: number): void {
-    this.worldTime += dt;
-    this.audio.updateAmbient(dt);
-    this.input.tick(dt);
+  private update(realDt: number): void {
+    this.worldTime += realDt;
+    this.audio.updateAmbient(realDt);
+    this.input.tick(realDt);
+
+    // Boss Defeat Cinematic Slow-Motion Finale!
+    let timeScale = 1.0;
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - realDt);
+      timeScale = 0.22;
+      // Staggered dramatic mechanical blasts during slow-mo!
+      const expectedBursts = this.slowMoTimer < 0.28 ? 3 : this.slowMoTimer < 0.62 ? 2 : 1;
+      if (this.bossFinaleBursts < expectedBursts) {
+        this.bossFinaleBursts = expectedBursts;
+        const ox = this.bossFinaleX + (Math.random() - 0.5) * 70;
+        const oy = this.bossFinaleY + (Math.random() - 0.5) * 50;
+        this.audio.playBarrelBlast();
+        this.triggerShake(0.24, 12);
+        this.spawnShockwave(ox, oy, 165, '#FFD064');
+        this.spawnBouncingDebris(ox, oy - 12, 12, '#D49B42', 'gear');
+        this.spawnDustBurst(ox, oy, 14, '#E0D4BE');
+      }
+    }
+
+    const dt = realDt * timeScale;
     this.updateAmbientMotes(dt);
 
-    if (this.damageVignette > 0) this.damageVignette = Math.max(0, this.damageVignette - dt * 2.1);
-    if (this.clearFlash > 0) this.clearFlash = Math.max(0, this.clearFlash - dt * 1.8);
-    if (this.bossBannerTimer > 0) this.bossBannerTimer = Math.max(0, this.bossBannerTimer - dt);
-    if (this.dashRibbonAlpha > 0) this.dashRibbonAlpha = Math.max(0, this.dashRibbonAlpha - dt * 4.5);
+    if (this.damageVignette > 0) this.damageVignette = Math.max(0, this.damageVignette - realDt * 2.1);
+    if (this.clearFlash > 0) this.clearFlash = Math.max(0, this.clearFlash - realDt * 1.8);
+    if (this.bossBannerTimer > 0) this.bossBannerTimer = Math.max(0, this.bossBannerTimer - realDt);
+    if (this.biomeBannerTimer > 0) this.biomeBannerTimer = Math.max(0, this.biomeBannerTimer - realDt);
+    if (this.dashRibbonAlpha > 0) this.dashRibbonAlpha = Math.max(0, this.dashRibbonAlpha - realDt * 4.5);
     if (this.comboChainTimer > 0) {
-      this.comboChainTimer = Math.max(0, this.comboChainTimer - dt);
+      this.comboChainTimer = Math.max(0, this.comboChainTimer - realDt);
       if (this.comboChainTimer === 0) this.comboChain = 0;
     }
-    if (this.roomTransitionAlpha > 0) this.roomTransitionAlpha = Math.max(0, this.roomTransitionAlpha - dt * 2.8);
+    if (this.roomTransitionAlpha > 0) this.roomTransitionAlpha = Math.max(0, this.roomTransitionAlpha - realDt * 2.8);
 
     if (this.state === 'playing' && this.input.consumePause()) {
       this.cb.onTogglePause();
@@ -772,19 +899,22 @@ export class GameEngine {
     if (this.state !== 'playing' || !this.player || !this.floor) return;
 
     if (this.hitstopTimer > 0) {
-      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
-      if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - realDt);
+      if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - realDt);
       return;
     }
 
     this.elapsedRunSec += dt;
+    this.roomElapsedSec += dt;
     this.hazardClock += dt;
-    if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+    if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - realDt);
 
     const room = this.getCurrentRoom();
     if (!room) return;
 
     this.updatePlayer(dt, room);
+    this.updateTurretsAndZones(dt, room);
+    this.updateExplosiveBarrels(dt, room);
     this.updateHazards(dt, room);
     this.updateEnemies(dt, room);
     this.updateProjectiles(dt, room);
@@ -793,14 +923,14 @@ export class GameEngine {
     this.checkRoomClear(room);
     this.checkDoorTransitions(room);
 
-    // Smooth subtle dynamic camera follow + aim look-ahead
+    // Smooth dynamic camera follow + aim look-ahead
     const targetCamX = Math.max(-18, Math.min(18, -(this.player.x - ROOM_W * 0.5) * 0.045 - Math.cos(this.player.aimAngle) * 7));
     const targetCamY = Math.max(-12, Math.min(12, -(this.player.y - ROOM_H * 0.5) * 0.045 - Math.sin(this.player.aimAngle) * 5));
-    const camLerp = Math.min(1, dt * 6.5);
+    const camLerp = Math.min(1, realDt * 6.5);
     this.camOffX += (targetCamX - this.camOffX) * camLerp;
     this.camOffY += (targetCamY - this.camOffY) * camLerp;
 
-    this.hudSyncTimer -= dt;
+    this.hudSyncTimer -= realDt;
     if (this.hudSyncTimer <= 0) {
       this.hudSyncTimer = 0.07;
       this.pushHud();
@@ -816,6 +946,7 @@ export class GameEngine {
     if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
     if (p.attackAnimTimer > 0) p.attackAnimTimer = Math.max(0, p.attackAnimTimer - dt);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
+    if (p.skillCooldown > 0) p.skillCooldown = Math.max(0, p.skillCooldown - dt);
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     if (p.hurtTimer > 0) p.hurtTimer = Math.max(0, p.hurtTimer - dt);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - dt);
@@ -825,7 +956,44 @@ export class GameEngine {
       if (p.comboResetTimer === 0) p.comboStep = 0;
     }
 
-    // Spring-relax squash/stretch back toward 1.0 smoothly
+    // Vanguard Whirlwind Active Skill ticking!
+    if (p.whirlwindTimer > 0) {
+      p.whirlwindTimer = Math.max(0, p.whirlwindTimer - dt);
+      p.whirlwindTick -= dt;
+      if (p.whirlwindTick <= 0) {
+        p.whirlwindTick = 0.13;
+        const reach = 114 * p.rangeMult;
+        const sl = this.slashes.acquire();
+        sl.x = p.x;
+        sl.y = p.y - 8;
+        sl.angle = this.worldTime * 18;
+        sl.radius = reach;
+        sl.arcSpan = Math.PI * 1.75;
+        sl.clockwise = true;
+        sl.colorOuter = '#6CC8F5';
+        sl.colorInner = '#FFF6D8';
+        sl.isRing = false;
+        sl.life = 0.14;
+        sl.maxLife = 0.14;
+        this.audio.playSwing(2);
+
+        for (const e of this.enemies) {
+          if (e.state === 'death' || e.state === 'spawn') continue;
+          const dist = Math.hypot(e.x - p.x, e.y - p.y);
+          if (dist <= reach + e.radius) {
+            this.damageEnemy(e, Math.round(p.baseDamage * 0.85), Math.atan2(e.y - p.y, e.x - p.x), 240, false);
+          }
+        }
+        // Deflect ALL enemy bolts inside whirlwind!
+        for (const pr of this.projectiles.items) {
+          if (!pr.active || pr.fromPlayer) continue;
+          if (Math.hypot(pr.x - p.x, pr.y - p.y) <= reach + 18) {
+            this.deflectEnemyProjectile(pr, p);
+          }
+        }
+      }
+    }
+
     const relax = Math.min(1, dt * 15);
     p.scaleX += (1 - p.scaleX) * relax;
     p.scaleY += (1 - p.scaleY) * relax;
@@ -844,11 +1012,15 @@ export class GameEngine {
       this.input.mouseWorld = m;
       p.aimAngle = Math.atan2(m.y - p.y, m.x - p.x);
     } else if (Math.hypot(move.x, move.y) > 0.1) {
-      // Before first mouse move, aim smoothly follows keyboard movement direction (zero backward moonwalking!)
       p.aimAngle = Math.atan2(move.y, move.x);
     }
 
-    // Pneumatic Dash (i-frames + explosive stretch + aerodynamic ribbon + air ring!)
+    // Active Signature Skill (`Q` / `K` / Touch `SKILL`)
+    if (this.input.consumeSkill() && p.skillCooldown <= 0) {
+      this.performSignatureSkill(p, def, room);
+    }
+
+    // Pneumatic Dash (i-frames + aerodynamic ribbon + synergy hooks!)
     if (this.input.consumeDash() && p.dashCooldown <= 0 && p.dashTimer <= 0) {
       const dx = Math.hypot(move.x, move.y) > 0.1 ? move.x : Math.cos(p.aimAngle);
       const dy = Math.hypot(move.x, move.y) > 0.1 ? move.y : Math.sin(p.aimAngle);
@@ -867,6 +1039,23 @@ export class GameEngine {
       if (p.overdriveLevel > 0) {
         p.overdriveTimer = 2.2 + (p.overdriveLevel - 1) * 0.8;
       }
+      // Synergy: Clockwork Overclock shaves 1.5s off Signature Skill cooldown!
+      if (this.activeSynergies.has('clockwork_overclock') && p.skillCooldown > 0) {
+        p.skillCooldown = Math.max(0, p.skillCooldown - 1.5);
+      }
+      // Synergy: Thermal Aftershock leaves scorching floor zone!
+      if (this.activeSynergies.has('thermal_aftershock')) {
+        this.thermalZones.push({
+          x: p.x,
+          y: p.y + 4,
+          radius: 72,
+          life: 2.6,
+          maxLife: 2.6,
+          tickTimer: 0.1,
+          damage: Math.round(p.baseDamage * 0.45),
+        });
+      }
+
       this.save.incrementStat('dashesPerformed', 1);
       this.audio.playDash();
       this.spawnDustBurst(p.x, p.y + 10, 9, '#DDD3BE');
@@ -898,15 +1087,7 @@ export class GameEngine {
       p.hopZ = 4;
 
       if (Math.random() < 0.82) {
-        this.ghosts.push({
-          x: p.x,
-          y: p.y,
-          frameIdx: 10,
-          facingLeft: p.facingLeft,
-          tint: def.accentColor,
-          life: 0.17,
-          maxLife: 0.17,
-        });
+        this.ghosts.push({ x: p.x, y: p.y, frameIdx: 10, facingLeft: p.facingLeft, tint: def.accentColor, life: 0.17, maxLife: 0.17 });
       }
       if (p.dashTimer <= 0) {
         p.scaleX = 1.14;
@@ -915,12 +1096,10 @@ export class GameEngine {
         p.vy = p.dashDirY * p.moveSpeed * 0.35;
       }
     } else {
-      // Razor-snappy top-down responsiveness (fast start, crisp zero-drift stop!)
       const inputMag = Math.hypot(move.x, move.y);
       const targetVx = move.x * p.moveSpeed;
       const targetVy = move.y * p.moveSpeed;
 
-      // Crisp skid-stop dust on sudden 180-degree reversal
       const curSpd = Math.hypot(p.vx, p.vy);
       if (inputMag > 0.2 && curSpd > p.moveSpeed * 0.6) {
         const dot = (p.vx * move.x + p.vy * move.y) / (curSpd * inputMag);
@@ -944,7 +1123,6 @@ export class GameEngine {
         p.vy += (dvy / dLen) * maxDelta;
       }
 
-      // Natural facing: face movement direction while running freely; face aim cursor while attacking or actively aiming!
       const activelyAiming =
         p.attackAnimTimer > 0 ||
         this.input.isAttackHeld() ||
@@ -958,8 +1136,7 @@ export class GameEngine {
 
     this.moveWithCollision(p, p.vx * dt, p.vy * dt, room, p.dashTimer > 0);
 
-    // MATHEMATICALLY GROUND-PINNED 8-FRAME ELLIPTICAL GAIT:
-    // Full 2-step cycle = 50px (25px per step), matching the exact visual boot travel of our 78px sprite -> ZERO SKATING!
+    // Ground-pinned 8-frame elliptical locomotion (50px full 2-step cycle = 25px/step)
     const movedDx = p.x - oldX;
     const movedDy = p.y - oldY;
     const actualDist = Math.hypot(movedDx, movedDy);
@@ -967,23 +1144,20 @@ export class GameEngine {
 
     if (p.dashTimer <= 0) {
       const moving = actualSpeed > 24;
-      // Let the baked 8-frame elliptical animation drive natural hip bob & sprint lean cleanly (no double-bounce!)
       p.tiltAngle += (0 - p.tiltAngle) * Math.min(1, dt * 18);
       p.hopZ = 0;
 
       if (p.hurtTimer > 0) {
         p.animState = 'hurt';
-      } else if (p.attackAnimTimer > 0) {
+      } else if (p.attackAnimTimer > 0 || p.whirlwindTimer > 0) {
         p.animState = 'attack';
       } else if (moving) {
         p.animState = 'move';
-        // Only reverse leg cycle when actively firing/kiting backwards opposite to aim facing
         const facingDir = p.facingLeft ? -1 : 1;
         const kitingBack = this.input.isAttackHeld() && movedDx * facingDir < -0.6;
         p.strideDist += kitingBack ? -actualDist : actualDist;
         p.stepAccumulator += actualDist;
 
-        // Exact footplant every 25px walked (2 steps per 50px full 8-frame cycle!)
         if (p.stepAccumulator >= 25) {
           p.stepAccumulator -= 25;
           p.lastStepFoot = 1 - p.lastStepFoot;
@@ -994,7 +1168,6 @@ export class GameEngine {
           this.footprints.push({ x: footX, y: footY, angle: moveAng, life: 2.5, maxLife: 2.5 });
           if (this.footprints.length > 36) this.footprints.shift();
           this.audio.playStep(this.floor?.biome.id);
-          // Crisp tiny heel-push dust puff right where boot pushes off stone
           this.spawnSparkDirectional(footX, footY, moveAng + Math.PI + (Math.random() - 0.5) * 0.45, 34 + Math.random() * 26, 'rgba(206,194,172,0.68)');
         }
       } else {
@@ -1003,8 +1176,215 @@ export class GameEngine {
       }
     }
 
-    if (this.input.isAttackHeld() && p.attackCooldown <= 0 && p.dashTimer <= 0) {
+    if (this.input.isAttackHeld() && p.attackCooldown <= 0 && p.dashTimer <= 0 && p.whirlwindTimer <= 0) {
       this.performPlayerAttack(p, def, room);
+    }
+  }
+
+  private performSignatureSkill(p: PlayerEntity, def: (typeof HERO_LOADOUTS)[HeroId], room: RoomData): void {
+    p.skillCooldown = def.skill.cooldown;
+    p.skillMaxCooldown = def.skill.cooldown;
+    this.audio.playSkillCast(p.heroId);
+    this.spawnFloatText(p.x, p.y - 44, def.skill.name.toUpperCase(), '#FFD462', 1.05, true);
+
+    if (p.heroId === 'vanguard') {
+      // Whirlwind Cleave: 0.44s spinning 360 blade tempest deflecting bolts!
+      p.whirlwindTimer = 0.44;
+      p.whirlwindTick = 0;
+      p.invulnTimer = Math.max(p.invulnTimer, 0.28);
+      this.triggerShake(0.16, 6);
+    } else if (p.heroId === 'strider') {
+      // Twin-Blade Fan: 5 steel throwing blades + crisp tactical backstep with i-frames!
+      const dmg = Math.round(p.baseDamage * 1.15);
+      for (let i = 0; i < 5; i++) {
+        const sp = (i - 2) * 0.16;
+        this.spawnProjectile(true, false, p.x, p.y - 6, p.aimAngle + sp, 580, dmg, 150, 0, '#FFB35C', 16, p.ricochetBounces, p.bossTankBonus);
+      }
+      // Vault backward cleanly away from danger!
+      p.dashDirX = -Math.cos(p.aimAngle);
+      p.dashDirY = -Math.sin(p.aimAngle);
+      p.dashTimer = 0.14;
+      p.invulnTimer = Math.max(p.invulnTimer, 0.28);
+      this.dashRibbonStartX = p.x;
+      this.dashRibbonStartY = p.y - 12;
+      this.dashRibbonAlpha = 0.75;
+      this.spawnSparks(p.x, p.y - 6, 10, '#FFD482');
+    } else if (p.heroId === 'bastion') {
+      // Bulwark Shock-Slam: 165px seismic shockwave + 1.6s Stun!
+      const rad = 165 * p.rangeMult;
+      const dmg = Math.round(p.baseDamage * 1.9);
+      p.scaleX = 1.32;
+      p.scaleY = 0.74;
+      this.triggerShake(0.24, 10);
+      this.spawnShockwave(p.x, p.y, rad, '#F5A638');
+      this.spawnShockwave(p.x, p.y, rad * 0.65, '#FFF2C8');
+      this.addBattleDecal('crack', p.x, p.y + 6, 44, '#1D1814', 0.52);
+      this.spawnBouncingDebris(p.x, p.y, 10, '#9E9078', 'shard');
+      for (const e of this.enemies) {
+        if (e.state === 'death' || e.state === 'spawn') continue;
+        const d = Math.hypot(e.x - p.x, e.y - p.y);
+        if (d <= rad + e.radius) {
+          e.stunTimer = Math.max(e.stunTimer, e.isBoss ? 0.9 : 1.65);
+          this.damageEnemy(e, dmg, Math.atan2(e.y - p.y, e.x - p.x), 360, true);
+          this.spawnFloatText(e.x, e.y - 52, 'STUNNED', '#FFE07D', 0.95, false);
+        }
+      }
+      // Detonate any barrels caught in shock-slam!
+      for (const o of room.obstacles) {
+        if (o.explosive && Math.hypot(o.x + o.w / 2 - p.x, o.y + o.h / 2 - p.y) <= rad) {
+          o.fuseTimer = 0.08;
+        }
+      }
+    } else {
+      // Engineer: Deploy Clockwork Auto-Turret (max 2 active)
+      if (this.turrets.length >= 2) this.turrets.shift();
+      const tx = Math.max(PLAY_MIN_X + 24, Math.min(PLAY_MAX_X - 24, p.x + Math.cos(p.aimAngle) * 38));
+      const ty = Math.max(PLAY_MIN_Y + 24, Math.min(PLAY_MAX_Y - 24, p.y + Math.sin(p.aimAngle) * 38));
+      this.turrets.push({
+        id: this.nextEntityId++,
+        x: tx,
+        y: ty,
+        angle: p.aimAngle,
+        life: 9.0,
+        maxLife: 9.0,
+        fireTimer: 0.25,
+        damage: Math.round(p.baseDamage * 0.72),
+      });
+      this.spawnShockwave(tx, ty, 52, '#78D8F5');
+      this.spawnDustBurst(tx, ty + 6, 7, '#CFC4AE');
+    }
+  }
+
+  private updateTurretsAndZones(dt: number, _room: RoomData): void {
+    const p = this.player!;
+    for (let i = this.turrets.length - 1; i >= 0; i--) {
+      const t = this.turrets[i];
+      t.life -= dt;
+      if (t.life <= 0) {
+        this.spawnDustBurst(t.x, t.y, 7, '#C4B69C');
+        this.turrets.splice(i, 1);
+        continue;
+      }
+      const target = this.findNearestLivingEnemy(t.x, t.y, 440);
+      if (target) {
+        t.angle = Math.atan2(target.y - t.y, target.x - t.x);
+        t.fireTimer -= dt;
+        if (t.fireTimer <= 0) {
+          t.fireTimer = 0.42;
+          this.audio.playShoot('dart');
+          const mx = t.x + Math.cos(t.angle) * 18;
+          const my = t.y - 6 + Math.sin(t.angle) * 18;
+          this.spawnImpactGleam(mx, my, 12, '#C8F4FF');
+          this.spawnProjectile(true, false, mx, my, t.angle, 560, t.damage, 85, 0, '#8AE2FF', 0, p.ricochetBounces, p.bossTankBonus);
+        }
+      }
+    }
+
+    for (let i = this.thermalZones.length - 1; i >= 0; i--) {
+      const z = this.thermalZones[i];
+      z.life -= dt;
+      if (z.life <= 0) {
+        this.thermalZones.splice(i, 1);
+        continue;
+      }
+      z.tickTimer -= dt;
+      if (z.tickTimer <= 0) {
+        z.tickTimer = 0.42;
+        for (const e of this.enemies) {
+          if (e.state === 'death' || e.state === 'spawn') continue;
+          if (Math.hypot(e.x - z.x, e.y - z.y) <= z.radius + e.radius) {
+            this.damageEnemy(e, z.damage, 0, 20, false);
+          }
+        }
+      }
+    }
+  }
+
+  private updateExplosiveBarrels(dt: number, room: RoomData): void {
+    for (let i = room.obstacles.length - 1; i >= 0; i--) {
+      const o = room.obstacles[i];
+      if (!o.explosive || o.fuseTimer === undefined) continue;
+      o.fuseTimer -= dt;
+      if (Math.random() < 0.6) {
+        this.spawnSparkDirectional(o.x + o.w / 2, o.y + 4, -Math.PI / 2 + (Math.random() - 0.5), 75, '#FFA83E');
+      }
+      if (o.fuseTimer <= 0) {
+        const cx = o.x + o.w / 2;
+        const cy = o.y + o.h / 2;
+        room.obstacles.splice(i, 1);
+        this.detonateBarrel(cx, cy, room);
+      }
+    }
+  }
+
+  private detonateBarrel(cx: number, cy: number, room: RoomData): void {
+    const rad = 144;
+    const blastDmg = 68 + this.currentBiomeIndex * 22;
+    this.audio.playBarrelBlast();
+    this.triggerShake(0.24, 11);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
+    this.spawnShockwave(cx, cy, rad, '#FF9838');
+    this.spawnShockwave(cx, cy, rad * 0.6, '#FFF0B8');
+    this.spawnDustBurst(cx, cy, 18, '#DFD2BC');
+    this.spawnSparks(cx, cy - 8, 22, '#FFD262');
+    this.spawnBouncingDebris(cx, cy, 14, '#7E5A38', 'shard');
+    this.addBattleDecal('scorch', cx, cy + 4, 46, '#15181F', 0.58);
+    this.addBattleDecal('crack', cx, cy + 4, 38, '#1E1A15', 0.45);
+
+    for (const e of this.enemies) {
+      if (e.state === 'death' || e.state === 'spawn') continue;
+      const dist = Math.hypot(e.x - cx, e.y - cy);
+      if (dist <= rad + e.radius) {
+        this.damageEnemy(e, blastDmg, Math.atan2(e.y - cy, e.x - cx), 360, true);
+      }
+    }
+    // Chain-detonate nearby explosive barrels!
+    for (const other of room.obstacles) {
+      if (other.explosive && other.fuseTimer === undefined) {
+        const od = Math.hypot(other.x + other.w / 2 - cx, other.y + other.h / 2 - cy);
+        if (od <= rad + 20) {
+          other.fuseTimer = 0.16;
+        }
+      }
+    }
+  }
+
+  private hitObstacle(o: RoomObstacle, idx: number, dmg: number, room: RoomData): void {
+    const cx = o.x + o.w / 2;
+    const cy = o.y + o.h / 2;
+    if (o.explosive) {
+      if (o.fuseTimer === undefined) {
+        o.fuseTimer = 0.22;
+        this.audio.playHazard();
+        this.spawnSparks(cx, cy, 8, '#FFA83E');
+      }
+      return;
+    }
+    o.hp -= dmg;
+    this.spawnBouncingDebris(cx, cy, 4, '#B68246', 'shard');
+    if (o.hp <= 0) {
+      room.obstacles.splice(idx, 1);
+      this.audio.playCrateBreak();
+      this.spawnBouncingDebris(cx, cy, 12, '#A06D38', 'shard');
+      this.spawnDustBurst(cx, cy, 8, '#C8B89A');
+      this.addBattleDecal('splinter', cx, cy + 6, 22, '#7D532B', 0.55);
+      const p = this.player!;
+      if (Math.random() < 0.48) {
+        this.spawnPickup('salvage', cx, cy, Math.round(9 * p.salvageMult));
+      } else if (Math.random() < 0.25) {
+        this.spawnPickup('repair', cx, cy, 20);
+      }
+    }
+  }
+
+  private deflectEnemyProjectile(pr: ProjectileEntity, p: PlayerEntity): void {
+    pr.active = false;
+    this.audio.playShieldBlock();
+    this.spawnShockwave(pr.x, pr.y, 44, '#84DCFF');
+    this.spawnSparks(pr.x, pr.y, 8, '#C2F0FF');
+    // Synergy: Aegis Counter-Wave fires piercing counter-bolt back!
+    if (this.activeSynergies.has('aegis_counterwave')) {
+      this.spawnProjectile(true, false, pr.x, pr.y, p.aimAngle, 610, Math.round(p.baseDamage * 1.1), 160, 0, '#78E2FF', 0, 1, p.bossTankBonus);
     }
   }
 
@@ -1020,10 +1400,9 @@ export class GameEngine {
     p.comboStep = (step + 1) % 3;
     p.comboResetTimer = 0.95;
 
-    // Punchy attack stretch & directional lunge kick!
     p.scaleX = isFinisher ? 1.24 : 1.16;
     p.scaleY = isFinisher ? 0.84 : 0.9;
-    p.tiltAngle = Math.cos(p.aimAngle) * (isFinisher ? 0.24 : 0.14);
+    p.tiltAngle = Math.cos(p.aimAngle) * (isFinisher ? 0.2 : 0.12);
 
     const lunge = def.projectileMode ? -5 : isFinisher ? 18 : 11;
     this.moveWithCollision(p, Math.cos(p.aimAngle) * lunge, Math.sin(p.aimAngle) * lunge, room, false);
@@ -1043,32 +1422,23 @@ export class GameEngine {
 
     if (def.projectileMode) {
       this.audio.playShoot('dart');
+      const mx = p.x + Math.cos(p.aimAngle) * 24;
+      const my = p.y - 6 + Math.sin(p.aimAngle) * 24;
+      // Crisp muzzle flash gleam + steam wisp!
+      this.spawnImpactGleam(mx, my, 16, '#D2F5FF');
+      this.spawnDustBurst(mx, my, 2, 'rgba(224,236,244,0.65)');
       const totalDarts = 1 + p.extraDarts;
       for (let i = 0; i < totalDarts; i++) {
         const spread = totalDarts === 1 ? 0 : (i - (totalDarts - 1) / 2) * 0.13;
-        this.spawnProjectile(
-          true,
-          p.x + Math.cos(p.aimAngle) * 22,
-          p.y - 6 + Math.sin(p.aimAngle) * 22,
-          p.aimAngle + spread,
-          590 * p.rangeMult,
-          dmg,
-          155 * p.knockbackMult,
-          0,
-          '#8AE2FF',
-          0,
-          p.ricochetBounces,
-          p.bossTankBonus
-        );
+        this.spawnProjectile(true, false, mx, my, p.aimAngle + spread, 595 * p.rangeMult, dmg, 155 * p.knockbackMult, 0, '#8AE2FF', 0, p.ricochetBounces, p.bossTankBonus);
       }
-      this.spawnSparks(p.x + Math.cos(p.aimAngle) * 24, p.y - 6 + Math.sin(p.aimAngle) * 24, 5, '#B6EEFF');
+      this.spawnSparks(mx, my, 5, '#B6EEFF');
       this.triggerShake(0.06, 2.8);
     } else {
       this.audio.playSwing(step);
       const reach = def.attackRange * p.rangeMult * (isFinisher ? 1.18 : 1.0);
       const halfArc = def.attackArc * (isFinisher ? 0.62 : 0.52);
 
-      // Sweeping multi-layered procedural Ribbon Slash Arc!
       const sl = this.slashes.acquire();
       sl.x = p.x + Math.cos(p.aimAngle) * 14;
       sl.y = p.y - 8 + Math.sin(p.aimAngle) * 14;
@@ -1076,13 +1446,12 @@ export class GameEngine {
       sl.radius = reach * 0.96;
       sl.arcSpan = halfArc * 2.05;
       sl.clockwise = step % 2 === 0;
-      sl.colorOuter = isFinisher || p.heroId === 'bastion' ? '#F29F38' : p.heroId === 'strider' ? '#E87B3B' : '#6CC8F5';
+      sl.colorOuter = isCounter ? '#5CD8FF' : isFinisher || p.heroId === 'bastion' ? '#F29F38' : p.heroId === 'strider' ? '#E87B3B' : '#6CC8F5';
       sl.colorInner = isFinisher ? '#FFF6CC' : '#FFFFFF';
       sl.isRing = false;
       sl.life = isFinisher ? 0.21 : 0.16;
       sl.maxLife = sl.life;
 
-      // Trailing metallic blade arc sparks
       for (let s = 0; s < (isFinisher ? 8 : 4); s++) {
         const a = p.aimAngle + (Math.random() - 0.5) * halfArc * 1.8;
         this.spawnSparkDirectional(p.x + Math.cos(a) * reach * 0.8, p.y - 8 + Math.sin(a) * reach * 0.8, a, 120 + Math.random() * 110, sl.colorInner);
@@ -1105,27 +1474,13 @@ export class GameEngine {
         }
       }
 
-      // Hit destructible crates & scatter physical wooden/iron splinters!
       for (let i = room.obstacles.length - 1; i >= 0; i--) {
         const o = room.obstacles[i];
         if (!o.destructible) continue;
         const cx = o.x + o.w / 2;
         const cy = o.y + o.h / 2;
         if (Math.hypot(cx - p.x, cy - p.y) <= reach + 26) {
-          o.hp -= dmg;
-          this.spawnShards(cx, cy, 5, '#B68246');
-          if (o.hp <= 0) {
-            room.obstacles.splice(i, 1);
-            this.audio.playCrateBreak();
-            this.spawnShards(cx, cy, 12, '#A06D38');
-            this.spawnDustBurst(cx, cy, 8, '#C8B89A');
-            this.addBattleDecal('splinter', cx, cy + 6, 22, '#7D532B', 0.55);
-            if (Math.random() < 0.48) {
-              this.spawnPickup('salvage', cx, cy, Math.round(9 * p.salvageMult));
-            } else if (Math.random() < 0.25) {
-              this.spawnPickup('repair', cx, cy, 20);
-            }
-          }
+          this.hitObstacle(o, i, dmg, room);
         }
       }
 
@@ -1133,10 +1488,7 @@ export class GameEngine {
         for (const pr of this.projectiles.items) {
           if (!pr.active || pr.fromPlayer) continue;
           if (Math.hypot(pr.x - p.x, pr.y - p.y) <= reach + 18) {
-            pr.active = false;
-            this.audio.playShieldBlock();
-            this.spawnShockwave(pr.x, pr.y, 44, '#84DCFF');
-            this.spawnSparks(pr.x, pr.y, 8, '#C2F0FF');
+            this.deflectEnemyProjectile(pr, p);
           }
         }
       }
@@ -1144,20 +1496,7 @@ export class GameEngine {
       if (p.extraDarts > 0) {
         for (let i = 0; i < p.extraDarts; i++) {
           const spread = p.extraDarts === 1 ? 0 : (i - (p.extraDarts - 1) / 2) * 0.2;
-          this.spawnProjectile(
-            true,
-            p.x + Math.cos(p.aimAngle) * 18,
-            p.y - 4 + Math.sin(p.aimAngle) * 18,
-            p.aimAngle + spread,
-            510,
-            Math.round(dmg * 0.65),
-            95,
-            0,
-            '#8AE2FF',
-            0,
-            p.ricochetBounces,
-            p.bossTankBonus
-          );
+          this.spawnProjectile(true, false, p.x + Math.cos(p.aimAngle) * 18, p.y - 4 + Math.sin(p.aimAngle) * 18, p.aimAngle + spread, 510, Math.round(dmg * 0.65), 95, 0, '#8AE2FF', 0, p.ricochetBounces, p.bossTankBonus);
         }
       }
 
@@ -1169,9 +1508,9 @@ export class GameEngine {
   }
 
   private damageEnemy(e: EnemyEntity, rawDmg: number, hitAngle: number, kbForce: number, isCrit: boolean): void {
-    let dmg = rawDmg;
+    let dmg = e.stunTimer > 0 ? Math.round(rawDmg * 1.35) : rawDmg;
     let blocked = false;
-    if (!e.isBoss && e.archetype === 'tank' && e.state !== 'recover') {
+    if (!e.isBoss && e.archetype === 'tank' && e.state !== 'recover' && e.stunTimer <= 0) {
       const enemyFaceX = e.facingLeft ? -1 : 1;
       const incomingX = -Math.cos(hitAngle);
       if (enemyFaceX * incomingX > 0.35) {
@@ -1198,8 +1537,8 @@ export class GameEngine {
     } else {
       this.audio.playHit(e.isBoss, isCrit);
       this.spawnSparks(e.x, e.y - 14, isCrit ? 14 : 8, isCrit ? '#FFE27A' : '#F8BE58');
-      this.spawnShards(e.x, e.y - 10, isCrit ? 6 : 3, '#6F7785');
-      this.spawnImpactGleam(e.x - Math.cos(hitAngle) * 10, e.y - 14 - Math.sin(hitAngle) * 10, isCrit ? 22 : 15, isCrit ? '#FFF4B8' : '#FFFFFF');
+      this.spawnBouncingDebris(e.x, e.y - 10, isCrit ? 6 : 3, '#727B8B', 'shard');
+      this.spawnImpactGleam(e.x - Math.cos(hitAngle) * 10, e.y - 14 - Math.sin(hitAngle) * 10, isCrit ? 24 : 16, isCrit ? '#FFF4B8' : '#FFFFFF');
       if (isCrit) {
         this.spawnShockwave(e.x, e.y - 12, 54, '#FFE27A');
       }
@@ -1217,16 +1556,17 @@ export class GameEngine {
     if (e.hp <= 0) {
       e.hp = 0;
       e.state = 'death';
-      e.deathTimer = e.isBoss ? 1.45 : 0.78;
+      e.killFlash = 0.06; // 1-frame bright white kill silhouette flash!
+      e.deathTimer = e.isBoss ? 1.65 : 0.78;
       this.hitstopTimer = Math.max(this.hitstopTimer, e.isBoss ? 0.14 : 0.052);
-      this.triggerShake(e.isBoss ? 0.4 : 0.14, e.isBoss ? 14 : 5.5);
+      this.triggerShake(e.isBoss ? 0.45 : 0.14, e.isBoss ? 14 : 5.5);
       this.audio.playEnemyDie(e.isBoss);
       this.spawnDustBurst(e.x, e.y, e.isBoss ? 28 : 12, '#CFC1A6');
       this.spawnSparks(e.x, e.y - 12, e.isBoss ? 26 : 12, '#FFC757');
-      this.spawnShards(e.x, e.y - 8, e.isBoss ? 18 : 8, '#555E6B');
+      this.spawnBouncingDebris(e.x, e.y - 8, e.isBoss ? 18 : 8, '#C8963E', 'gear');
       this.spawnShockwave(e.x, e.y, e.isBoss ? 175 : 74, '#F2B84B');
-      this.addBattleDecal('scorch', e.x, e.y + 4, e.isBoss ? 48 : 22, '#1A1C22', 0.44);
-      this.addBattleDecal('scrap', e.x + 8, e.y + 6, e.isBoss ? 26 : 14, '#B98A3A', 0.58);
+      this.addBattleDecal('scorch', e.x, e.y + 4, e.isBoss ? 52 : 22, '#1A1C22', 0.44);
+      this.addBattleDecal('scrap', e.x + 8, e.y + 6, e.isBoss ? 28 : 14, '#B98A3A', 0.58);
 
       this.runEnemiesDefeated++;
       this.save.incrementStat('enemiesDefeated', 1);
@@ -1234,6 +1574,11 @@ export class GameEngine {
       const chainBonus = this.comboChain >= 10 ? 1.3 : this.comboChain >= 5 ? 1.15 : 1.0;
       const p = this.player!;
       if (e.isBoss) {
+        // Trigger Epic Boss Defeat Cinematic Slow-Motion Finale!
+        this.slowMoTimer = 0.95;
+        this.bossFinaleBursts = 0;
+        this.bossFinaleX = e.x;
+        this.bossFinaleY = e.y;
         this.runBossesDefeated++;
         this.save.incrementStat('bossesDefeated', 1);
         const bossSalvage = Math.round((85 + this.currentBiomeIndex * 45) * p.salvageMult * chainBonus);
@@ -1268,7 +1613,7 @@ export class GameEngine {
         const shots = 8 + newPhase * 2;
         for (let i = 0; i < shots; i++) {
           const ang = (i / shots) * Math.PI * 2;
-          this.spawnProjectile(false, e.x, e.y, ang, 235 + newPhase * 25, e.damage, 140, 5, '#F5AE46', 8, 0, 0);
+          this.spawnProjectile(false, false, e.x, e.y, ang, 235 + newPhase * 25, e.damage, 140, 5, '#F5AE46', 8, 0, 0);
         }
       }
     }
@@ -1278,6 +1623,7 @@ export class GameEngine {
     const p = this.player;
     if (!p || !p.alive || p.invulnTimer > 0) return;
 
+    this.roomTookDamage = true;
     const dmg = Math.max(3, Math.round(rawDmg * (1 - p.damageReduction)));
     p.invulnTimer = 0.62;
     p.hurtTimer = 0.24;
@@ -1318,7 +1664,7 @@ export class GameEngine {
     this.pushHud();
   }
 
-  // ============== ENEMY & MULTI-PHASE BOSS AI ==============
+  // ============== ENEMY & MULTI-PHASE BOSS AI (WITH PILLAR-STUN!) ==============
 
   private updateEnemies(dt: number, room: RoomData): void {
     const p = this.player!;
@@ -1326,16 +1672,14 @@ export class GameEngine {
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
-      e.animPhase += dt * (e.archetype === 'rusher' ? 11 : 7);
       if (e.hurtFlash > 0) e.hurtFlash = Math.max(0, e.hurtFlash - dt);
+      if (e.killFlash > 0) e.killFlash = Math.max(0, e.killFlash - dt);
 
-      // Spring-relax squash/stretch & tilt cleanly
       const relax = Math.min(1, dt * 12);
       e.scaleX += (1 - e.scaleX) * relax;
       e.scaleY += (1 - e.scaleY) * relax;
       e.tiltAngle += (0 - e.tiltAngle) * relax;
 
-      // Knockback integration + WALL SLAM bonus impact!
       const kbSpeed = Math.hypot(e.kbX, e.kbY);
       if (kbSpeed > 4) {
         const prevEx = e.x;
@@ -1343,7 +1687,6 @@ export class GameEngine {
         this.moveWithCollision(e, e.kbX * dt, e.kbY * dt, room, false);
         const movedKb = Math.hypot(e.x - prevEx, e.y - prevEy);
         const expectedKb = kbSpeed * dt;
-        // If slammed hard into a fortress wall or stone pillar, trigger WALL SLAM!
         if (!e.isBoss && e.state !== 'death' && kbSpeed > 195 && movedKb < expectedKb * 0.42) {
           const slamDmg = 14 + this.currentBiomeIndex * 5;
           e.kbX *= -0.22;
@@ -1354,6 +1697,16 @@ export class GameEngine {
           this.addBattleDecal('crack', e.x, e.y + 4, 20, '#1F1A16', 0.48);
           this.spawnFloatText(e.x, e.y - 44, `SLAM -${slamDmg}`, '#FFAE4D', 1.12, true);
           e.hp -= slamDmg;
+          // Synergy: Hydraulic Shatter triggers 110px AoE shockwave on Wall Slam!
+          if (this.activeSynergies.has('hydraulic_shatter')) {
+            this.spawnShockwave(e.x, e.y, 110, '#FF9E3D');
+            for (const other of this.enemies) {
+              if (other === e || other.state === 'death' || other.state === 'spawn') continue;
+              if (Math.hypot(other.x - e.x, other.y - e.y) <= 110 + other.radius) {
+                this.damageEnemy(other, Math.round(slamDmg * 1.2), Math.atan2(other.y - e.y, other.x - e.x), 180, false);
+              }
+            }
+          }
           if (e.hp <= 0) {
             this.damageEnemy(e, 1, 0, 0, false);
             continue;
@@ -1366,9 +1719,7 @@ export class GameEngine {
 
       if (e.state === 'death') {
         e.deathTimer -= dt;
-        if (e.deathTimer <= 0) {
-          this.enemies.splice(i, 1);
-        }
+        if (e.deathTimer <= 0) this.enemies.splice(i, 1);
         continue;
       }
 
@@ -1383,6 +1734,15 @@ export class GameEngine {
         continue;
       }
 
+      // Stunned state (Bastion Shock-Slam OR Boss Pillar-Stun!)
+      if (e.stunTimer > 0) {
+        e.stunTimer = Math.max(0, e.stunTimer - dt);
+        if (Math.random() < 0.25) this.spawnSparks(e.x, e.y - e.drawSize * 0.55, 1, '#FFE07D');
+        continue;
+      }
+
+      const preX = e.x;
+      const preY = e.y;
       const dx = p.x - e.x;
       const dy = p.y - e.y;
       const dist = Math.max(1, Math.hypot(dx, dy));
@@ -1394,6 +1754,17 @@ export class GameEngine {
         this.updateBossAI(e, dt, room, biome, dist, toPlayer);
       } else {
         this.updateStandardEnemyAI(e, dt, room, biome, dist, toPlayer);
+      }
+
+      // Distance-locked enemy stride animation (never runs in place against obstacles!)
+      const movedE = Math.hypot(e.x - preX, e.y - preY);
+      if (e.archetype === 'rusher' && !e.isBoss) {
+        e.animPhase += dt * 10;
+      } else if (movedE > 0.25) {
+        e.animPhase += movedE * 0.14;
+        if (e.isBoss && Math.random() < 0.08) {
+          this.spawnDustBurst(e.x, e.y + 12, 2, '#C8BBA2');
+        }
       }
 
       for (let j = i - 1; j >= 0; j--) {
@@ -1440,11 +1811,12 @@ export class GameEngine {
         const vy = (Math.sin(toPlayer) * mv + Math.cos(toPlayer) * strafe) * e.speed;
         this.moveWithCollision(e, vx * dt, vy * dt, room, false);
         e.state = Math.hypot(vx, vy) > 10 ? 'move' : 'idle';
-        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.1;
+        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.08;
 
         if (e.attackCooldown <= 0 && dist < 440) {
           e.state = 'telegraph';
-          e.stateTimer = 0.56;
+          e.telegraphMax = 0.56;
+          e.stateTimer = e.telegraphMax;
           e.aimAngle = toPlayer;
           e.didStrikeInState = false;
         }
@@ -1452,11 +1824,12 @@ export class GameEngine {
         const vx = Math.cos(toPlayer) * e.speed;
         const vy = Math.sin(toPlayer) * e.speed;
         this.moveWithCollision(e, vx * dt, vy * dt, room, false);
-        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.2;
+        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.18;
         e.state = 'move';
         if (e.attackCooldown <= 0 && dist < 245) {
           e.state = 'telegraph';
-          e.stateTimer = 0.46;
+          e.telegraphMax = 0.46;
+          e.stateTimer = e.telegraphMax;
           e.aimAngle = toPlayer;
           e.chargeDirX = Math.cos(toPlayer);
           e.chargeDirY = Math.sin(toPlayer);
@@ -1467,18 +1840,18 @@ export class GameEngine {
         const vx = Math.cos(toPlayer) * e.speed;
         const vy = Math.sin(toPlayer) * e.speed;
         this.moveWithCollision(e, vx * dt, vy * dt, room, false);
-        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.1;
+        e.tiltAngle = (vx / Math.max(1, e.speed)) * 0.08;
         e.state = 'move';
         if (e.attackCooldown <= 0 && dist < engageDist) {
           e.state = 'telegraph';
-          e.stateTimer = e.archetype === 'tank' ? 0.62 : 0.46;
+          e.telegraphMax = e.archetype === 'tank' ? 0.62 : 0.46;
+          e.stateTimer = e.telegraphMax;
           e.aimAngle = toPlayer;
           e.didStrikeInState = false;
         }
       }
     } else if (e.state === 'telegraph') {
       e.stateTimer -= dt;
-      // Expressive coiling anticipation squash!
       e.scaleX = 1.13;
       e.scaleY = 0.88;
       if (e.stateTimer <= 0) {
@@ -1493,28 +1866,18 @@ export class GameEngine {
       if (e.archetype === 'ranged' && !e.didStrikeInState) {
         e.didStrikeInState = true;
         this.audio.playShoot(projMeta.snd);
+        const mx = e.x + Math.cos(e.aimAngle) * 20;
+        const my = e.y - 6 + Math.sin(e.aimAngle) * 20;
+        this.spawnImpactGleam(mx, my, 13, projMeta.col);
         const shots = e.isElite ? 3 : 1;
         for (let s = 0; s < shots; s++) {
           const sp = shots === 1 ? 0 : (s - 1) * 0.22;
-          this.spawnProjectile(
-            false,
-            e.x + Math.cos(e.aimAngle) * 18,
-            e.y - 6 + Math.sin(e.aimAngle) * 18,
-            e.aimAngle + sp,
-            275 + biome.index * 24,
-            e.damage,
-            120,
-            projMeta.vfx,
-            projMeta.col,
-            0,
-            0,
-            0
-          );
+          this.spawnProjectile(false, false, mx, my, e.aimAngle + sp, 275 + biome.index * 24, e.damage, 120, projMeta.vfx, projMeta.col, 0, 0, 0);
         }
       } else if (e.archetype === 'rusher') {
         const dashSpd = e.speed * 3.1;
         this.moveWithCollision(e, e.chargeDirX * dashSpd * dt, e.chargeDirY * dashSpd * dt, room, false);
-        e.tiltAngle = e.chargeDirX * 0.26;
+        e.tiltAngle = e.chargeDirX * 0.24;
         if (Math.random() < 0.5) this.spawnDustBurst(e.x, e.y + 8, 1, 'rgba(220,200,165,0.6)');
         if (!e.didStrikeInState && Math.hypot(p.x - e.x, p.y - e.y) < e.radius + p.radius + 10) {
           e.didStrikeInState = true;
@@ -1588,7 +1951,8 @@ export class GameEngine {
       if (e.attackCooldown <= 0) {
         e.patternIndex = (e.patternIndex + 1) % 3;
         e.state = 'telegraph';
-        e.stateTimer = Math.max(0.45, 0.72 - (e.bossPhase - 1) * 0.1);
+        e.telegraphMax = Math.max(0.48, 0.75 - (e.bossPhase - 1) * 0.1);
+        e.stateTimer = e.telegraphMax;
         e.aimAngle = toPlayer;
         e.chargeDirX = Math.cos(toPlayer);
         e.chargeDirY = Math.sin(toPlayer);
@@ -1606,7 +1970,7 @@ export class GameEngine {
       }
       if (e.stateTimer <= 0) {
         e.state = 'attack';
-        e.stateTimer = e.patternIndex === 1 ? 0.44 : 0.32;
+        e.stateTimer = e.patternIndex === 1 ? 0.48 : 0.32;
         e.scaleX = 1.24;
         e.scaleY = 0.82;
         e.didStrikeInState = false;
@@ -1638,11 +2002,43 @@ export class GameEngine {
           const fan = 3 + e.bossPhase * 2;
           for (let k = 0; k < fan; k++) {
             const ang = e.aimAngle + (k - (fan - 1) / 2) * 0.22;
-            this.spawnProjectile(false, e.x, e.y - 8, ang, 265 + e.bossPhase * 22, Math.round(e.damage * 0.8), 130, projMeta.vfx, projMeta.col, projMeta.vfx === 5 ? 9 : 0, 0, 0);
+            this.spawnProjectile(false, false, e.x, e.y - 8, ang, 265 + e.bossPhase * 22, Math.round(e.damage * 0.8), 130, projMeta.vfx, projMeta.col, projMeta.vfx === 5 ? 9 : 0, 0, 0);
           }
         }
       } else if (e.patternIndex === 1) {
-        const rushSpd = 390 + e.bossPhase * 45;
+        // Boss Charge Rush — CAN SHATTER ARENA STONE PILLARS & SELF-STUN FOR 1.85s!!
+        const rushSpd = 395 + e.bossPhase * 45;
+        const nextX = e.x + e.chargeDirX * rushSpd * dt;
+        const nextY = e.y + e.chargeDirY * rushSpd * dt;
+
+        // Check if Boss slams into a stone pillar (tileIndex === 4)
+        let shatteredPillar = false;
+        for (let oi = room.obstacles.length - 1; oi >= 0; oi--) {
+          const o = room.obstacles[oi];
+          if (o.tileIndex !== 4) continue;
+          const cx = Math.max(o.x, Math.min(nextX, o.x + o.w));
+          const cy = Math.max(o.y, Math.min(nextY, o.y + o.h));
+          if ((nextX - cx) * (nextX - cx) + (nextY - cy) * (nextY - cy) < (e.radius + 6) * (e.radius + 6)) {
+            const px = o.x + o.w / 2;
+            const py = o.y + o.h / 2;
+            room.obstacles.splice(oi, 1);
+            shatteredPillar = true;
+            e.stunTimer = 1.85;
+            e.state = 'recover';
+            e.stateTimer = 0.4;
+            e.attackCooldown = 1.6;
+            this.audio.playPillarStun();
+            this.triggerShake(0.32, 12);
+            this.spawnShockwave(px, py, 125, '#FFE084');
+            this.spawnBouncingDebris(px, py, 16, '#B8A88C', 'shard');
+            this.spawnDustBurst(px, py, 16, '#D8CCB4');
+            this.addBattleDecal('crack', px, py + 4, 42, '#221C16', 0.55);
+            this.spawnFloatText(e.x, e.y - 82, 'PILLAR STUN! (+35% DMG)', '#FFE07D', 1.25, true);
+            break;
+          }
+        }
+        if (shatteredPillar) return;
+
         this.moveWithCollision(e, e.chargeDirX * rushSpd * dt, e.chargeDirY * rushSpd * dt, room, false);
         e.tiltAngle = e.chargeDirX * 0.2;
         if (Math.random() < 0.65) this.spawnDustBurst(e.x, e.y + 14, 3, '#D8C7A6');
@@ -1660,20 +2056,7 @@ export class GameEngine {
           const offset = this.elapsedRunSec * 0.9;
           for (let k = 0; k < count; k++) {
             const ang = offset + (k / count) * Math.PI * 2;
-            this.spawnProjectile(
-              false,
-              e.x,
-              e.y - 6,
-              ang,
-              215 + e.bossPhase * 28,
-              Math.round(e.damage * 0.85),
-              110,
-              k % 2 === 0 ? projMeta.vfx : 5,
-              projMeta.col,
-              8,
-              0,
-              0
-            );
+            this.spawnProjectile(false, false, e.x, e.y - 6, ang, 215 + e.bossPhase * 28, Math.round(e.damage * 0.85), 110, k % 2 === 0 ? projMeta.vfx : 5, projMeta.col, 8, 0, 0);
           }
         }
       }
@@ -1691,8 +2074,7 @@ export class GameEngine {
 
   // ============== HAZARDS, PROJECTILES, PICKUPS & ROOM FLOW ==============
 
-  private updateHazards(dt: number, room: RoomData): void {
-    void dt;
+  private updateHazards(_dt: number, room: RoomData): void {
     const p = this.player!;
     for (const h of room.hazards) {
       const cycle = (this.hazardClock + h.phaseOffset) % h.period;
@@ -1701,7 +2083,7 @@ export class GameEngine {
       h.warning = !h.active && cycle > h.period - 0.85;
       if (h.active && !prevActive) {
         this.audio.playHazard();
-        this.spawnDustBurst(h.x + h.size / 2, h.y + h.size / 2, 6, this.floor?.biome.id === 'cistern' ? '#9EEBF5' : '#FFAD5E');
+        this.spawnDustBurst(h.x + h.size / 2, h.y + h.size / 2, 7, this.floor?.biome.id === 'cistern' ? '#9EEBF5' : '#FFAD5E');
       }
       if (h.active && p.dashTimer <= 0 && p.invulnTimer <= 0) {
         const cx = h.x + h.size / 2;
@@ -1715,6 +2097,7 @@ export class GameEngine {
 
   private spawnProjectile(
     fromPlayer: boolean,
+    isShrapnel: boolean,
     x: number,
     y: number,
     angle: number,
@@ -1729,22 +2112,31 @@ export class GameEngine {
   ): void {
     const pr = this.projectiles.acquire();
     pr.fromPlayer = fromPlayer;
+    pr.isShrapnel = isShrapnel;
     pr.x = x;
     pr.y = y;
     pr.prevX = x;
     pr.prevY = y;
     pr.vx = Math.cos(angle) * speed;
     pr.vy = Math.sin(angle) * speed;
-    pr.radius = fromPlayer ? 9 : 8;
+    pr.radius = isShrapnel ? 6 : fromPlayer ? 9 : 8;
     pr.damage = damage;
     pr.knockback = knockback;
     pr.vfxIndex = vfxIndex;
     pr.trailColor = trailColor;
     pr.angle = angle;
     pr.spin = spin;
-    pr.life = 2.6;
+    pr.life = isShrapnel ? 0.9 : 2.6;
     pr.bouncesLeft = bouncesLeft;
     pr.pierceBossBonus = pierceBossBonus;
+  }
+
+  private spawnShrapnelSplit(pr: ProjectileEntity): void {
+    if (!pr.fromPlayer || pr.isShrapnel || !this.activeSynergies.has('shrapnel_volley')) return;
+    const baseAng = Math.atan2(pr.vy, pr.vx);
+    for (const off of [-0.36, 0.36]) {
+      this.spawnProjectile(true, true, pr.x, pr.y, baseAng + off, 540, Math.round(pr.damage * 0.55), 60, 0, '#FFE07A', 0, 0, pr.pierceBossBonus);
+    }
   }
 
   private updateProjectiles(dt: number, room: RoomData): void {
@@ -1772,9 +2164,10 @@ export class GameEngine {
           bounced = true;
           this.audio.playShieldBlock();
           this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
+          this.spawnShrapnelSplit(pr);
         } else {
           pr.active = false;
-          this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
+          this.spawnProjectileImpactVfx(pr);
           continue;
         }
       }
@@ -1785,9 +2178,10 @@ export class GameEngine {
           bounced = true;
           this.audio.playShieldBlock();
           this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
+          this.spawnShrapnelSplit(pr);
         } else {
           pr.active = false;
-          this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
+          this.spawnProjectileImpactVfx(pr);
           continue;
         }
       }
@@ -1802,16 +2196,10 @@ export class GameEngine {
         if (!o.blocksProjectiles) continue;
         if (pr.x > o.x && pr.x < o.x + o.w && pr.y > o.y && pr.y < o.y + o.h) {
           if (o.destructible && pr.fromPlayer) {
-            o.hp -= pr.damage;
-            if (o.hp <= 0) {
-              room.obstacles.splice(i, 1);
-              this.audio.playCrateBreak();
-              this.spawnShards(o.x + o.w / 2, o.y + o.h / 2, 10, '#A06D38');
-              this.addBattleDecal('splinter', o.x + o.w / 2, o.y + o.h / 2, 20, '#7D532B', 0.52);
-            }
+            this.hitObstacle(o, i, pr.damage, room);
           }
           pr.active = false;
-          this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
+          this.spawnProjectileImpactVfx(pr);
           hitObs = true;
           break;
         }
@@ -1831,7 +2219,6 @@ export class GameEngine {
       } else if (p.alive) {
         const distToP = Math.hypot(p.x - pr.x, p.y - pr.y);
         if (p.dashTimer > 0) {
-          // PERFECT EVADE! Dashing cleanly past an enemy bolt grants Counter-Strike buff!
           if (!p.evadeTriggeredThisDash && distToP < p.radius + pr.radius + 16) {
             p.evadeTriggeredThisDash = true;
             p.evadeBonusTimer = 3.0;
@@ -1843,9 +2230,20 @@ export class GameEngine {
           }
         } else if (distToP < p.radius + pr.radius - 2) {
           this.damagePlayer(pr.damage, Math.atan2(pr.vy, pr.vx));
+          this.spawnProjectileImpactVfx(pr);
           pr.active = false;
         }
       }
+    }
+  }
+
+  private spawnProjectileImpactVfx(pr: ProjectileEntity): void {
+    if (pr.vfxIndex === 3) {
+      // Cistern pressurized hydro-bolt aqua splash ring!
+      this.spawnShockwave(pr.x, pr.y, 32, '#86EEFF');
+      this.spawnSparks(pr.x, pr.y, 6, '#C2F7FF');
+    } else {
+      this.spawnSparks(pr.x, pr.y, 5, pr.trailColor);
     }
   }
 
@@ -1923,6 +2321,13 @@ export class GameEngine {
           this.state = 'modal';
           this.cb.onWorkshopOpen(p.hp, p.maxHp);
         }
+      } else if (pk.kind === 'shop_counter') {
+        if (dist < 44 || (dist < 84 && interactPressed)) {
+          // Gently nudge player out of counter radius so closing shop doesn't immediately reopen!
+          p.y = Math.min(PLAY_MAX_Y - 12, pk.y + 62);
+          this.state = 'modal';
+          this.cb.onShopOpen(Math.round(this.runSalvage), room.shopPurchases);
+        }
       } else if (pk.kind === 'portal') {
         if (dist < 40) {
           this.pickups.splice(i, 1);
@@ -1931,7 +2336,11 @@ export class GameEngine {
             this.audio.playDoorOpen();
             this.loadBiomeFloor(this.currentBiomeIndex);
           } else {
+            // FULL CITADEL VICTORY — unlock next Overclock Ascension rank!
             this.save.incrementStat('runsCleared', 1);
+            if (this.save.data.maxOverclockUnlocked < 5) {
+              this.save.data.maxOverclockUnlocked = Math.min(5, Math.max(this.save.data.maxOverclockUnlocked, this.overclockLevel + 1));
+            }
             const summary = this.buildRunSummary(true);
             this.save.addSalvage(summary.salvageEarned + 150);
             summary.salvageEarned += 150;
@@ -1971,6 +2380,18 @@ export class GameEngine {
       this.spawnFloatText(p.x, p.y - 36, `+${p.roomHeal} HP`, '#3EC474', 1.0, false);
     }
     if (p.roomArmor > 0) p.armor = Math.min(p.maxArmor, p.armor + p.roomArmor);
+
+    // Room Mastery Bonuses (Flawless Clear & Swift Clear!)
+    if (room.type === 'combat' || room.type === 'challenge') {
+      if (!this.roomTookDamage) {
+        const bonus = Math.round(20 * p.salvageMult);
+        this.runSalvage += bonus;
+        this.spawnFloatText(p.x, p.y - 54, `FLAWLESS! +${bonus} SALVAGE`, '#FFD86B', 1.12, true);
+      } else if (this.roomElapsedSec < 16) {
+        p.armor = Math.min(p.maxArmor, p.armor + 15);
+        this.spawnFloatText(p.x, p.y - 54, 'SWIFT CLEAR! +15 ARMOR', '#7CD2FF', 1.05, true);
+      }
+    }
 
     if (room.type === 'boss') {
       this.spawnNextBiomePortal();
@@ -2012,7 +2433,7 @@ export class GameEngine {
     }
   }
 
-  // ============== COLLISION & RICH VFX SPAWNERS ==============
+  // ============== COLLISION & 2.5D BOUNCING VFX SPAWNERS ==============
 
   private moveWithCollision(
     ent: { x: number; y: number; radius: number },
@@ -2064,6 +2485,9 @@ export class GameEngine {
     pt.y = y;
     pt.vx = Math.cos(angle) * speed;
     pt.vy = Math.sin(angle) * speed;
+    pt.z = 6;
+    pt.vz = 0;
+    pt.bounces = 0;
     pt.size = 4 + Math.random() * 4.5;
     pt.color = color;
     pt.life = 0.2 + Math.random() * 0.22;
@@ -2074,23 +2498,27 @@ export class GameEngine {
     pt.spin = 0;
   }
 
-  private spawnShards(x: number, y: number, count: number, color: string): void {
+  /** 2.5D Physics-Bouncing Mechanical Shards & Spinning Brass Gears! */
+  private spawnBouncingDebris(x: number, y: number, count: number, color: string, shape: 'shard' | 'gear'): void {
     for (let i = 0; i < count; i++) {
       const pt = this.particles.acquire();
       const ang = Math.random() * Math.PI * 2;
-      const spd = 65 + Math.random() * 170;
+      const spd = 55 + Math.random() * 145;
       pt.x = x;
       pt.y = y;
       pt.vx = Math.cos(ang) * spd;
-      pt.vy = Math.sin(ang) * spd - 65;
-      pt.size = 4 + Math.random() * 5;
+      pt.vy = Math.sin(ang) * spd * 0.72;
+      pt.z = 8 + Math.random() * 12;
+      pt.vz = 140 + Math.random() * 120;
+      pt.bounces = 2;
+      pt.size = shape === 'gear' ? 5 + Math.random() * 4 : 4 + Math.random() * 4.5;
       pt.color = color;
-      pt.life = 0.36 + Math.random() * 0.28;
+      pt.life = 0.85 + Math.random() * 0.45;
       pt.maxLife = pt.life;
-      pt.gravity = 380;
-      pt.shape = 'shard';
+      pt.gravity = 620;
+      pt.shape = shape;
       pt.angle = Math.random() * Math.PI * 2;
-      pt.spin = (Math.random() - 0.5) * 16;
+      pt.spin = (Math.random() - 0.5) * 18;
     }
   }
 
@@ -2100,6 +2528,9 @@ export class GameEngine {
     pt.y = y;
     pt.vx = 0;
     pt.vy = 0;
+    pt.z = 0;
+    pt.vz = 0;
+    pt.bounces = 0;
     pt.size = size;
     pt.color = color;
     pt.life = 0.13;
@@ -2119,6 +2550,9 @@ export class GameEngine {
       pt.y = y + (Math.random() - 0.5) * 8;
       pt.vx = Math.cos(ang) * spd;
       pt.vy = Math.sin(ang) * spd - 14;
+      pt.z = 0;
+      pt.vz = 0;
+      pt.bounces = 0;
       pt.size = 6 + Math.random() * 8;
       pt.color = color;
       pt.life = 0.32 + Math.random() * 0.26;
@@ -2155,7 +2589,7 @@ export class GameEngine {
     ft.color = color;
     ft.scale = scale;
     ft.isCrit = isCrit;
-    ft.life = isCrit ? 0.82 : 0.65;
+    ft.life = isCrit ? 0.85 : 0.65;
     ft.maxLife = ft.life;
   }
 
@@ -2167,10 +2601,33 @@ export class GameEngine {
         pt.active = false;
         continue;
       }
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vy += pt.gravity * dt;
-      pt.angle += pt.spin * dt;
+      if (pt.shape === 'shard' || pt.shape === 'gear') {
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vz -= pt.gravity * dt;
+        pt.z += pt.vz * dt;
+        if (pt.z <= 0) {
+          pt.z = 0;
+          if (pt.bounces > 0) {
+            pt.bounces--;
+            pt.vz = Math.abs(pt.vz) * 0.45;
+            pt.vx *= 0.62;
+            pt.vy *= 0.62;
+            pt.spin *= 0.6;
+          } else {
+            pt.vz = 0;
+            pt.vx *= 0.82;
+            pt.vy *= 0.82;
+            pt.spin = 0;
+          }
+        }
+        pt.angle += pt.spin * dt;
+      } else {
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vy += pt.gravity * dt;
+        pt.angle += pt.spin * dt;
+      }
     }
 
     for (const sl of this.slashes.items) {
@@ -2201,9 +2658,9 @@ export class GameEngine {
       if (this.footprints[i].life <= 0) this.footprints.splice(i, 1);
     }
 
-    // Living environmental micro-sparks rising from active braziers & beacons!
+    // Living environmental micro-sparks & foundry rising steam plumes!
     const room = this.getCurrentRoom();
-    if (room && this.floor && Math.random() < dt * 7) {
+    if (room && this.floor && Math.random() < dt * 7.5) {
       for (const o of room.obstacles) {
         if (o.tileIndex === 6 && Math.random() < 0.35) {
           const cx = o.x + o.w / 2 + (Math.random() - 0.5) * 14;
@@ -2212,8 +2669,7 @@ export class GameEngine {
             this.spawnSparkDirectional(cx, cy + 8, -Math.PI / 2 + (Math.random() - 0.5), 24, '#A4EFF8');
           } else {
             const pt = this.particles.acquire();
-            pt.x = cx;
-            pt.y = cy;
+            pt.x = cx; pt.y = cy; pt.z = 0; pt.vz = 0; pt.bounces = 0;
             pt.vx = (Math.random() - 0.5) * 18;
             pt.vy = -28 - Math.random() * 24;
             pt.size = 2.4 + Math.random() * 2;
@@ -2226,6 +2682,10 @@ export class GameEngine {
             pt.spin = 0;
           }
         }
+      }
+      if (this.floor.biome.id === 'foundry' && room.hazards.length > 0 && Math.random() < 0.35) {
+        const hz = room.hazards[Math.floor(Math.random() * room.hazards.length)];
+        this.spawnDustBurst(hz.x + hz.size / 2, hz.y + hz.size / 2, 1, 'rgba(230,235,240,0.45)');
       }
     }
   }
@@ -2257,28 +2717,18 @@ export class GameEngine {
     };
   }
 
-  // ============== OVERHAULED AAA 60 FPS RENDERER ==============
+  // ============== OVERHAULED AAA 60 FPS RENDER PIPELINE ==============
 
   private render(): void {
     const ctx = this.ctx;
     const W = this.canvas.width;
     const H = this.canvas.height;
 
-    // Deep architectural framing backdrop behind the citadel room
-    const bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.25, W * 0.5, H * 0.5, Math.max(W, H) * 0.75);
-    if (this.theme === 'light') {
-      bgGrad.addColorStop(0, '#D8CEBC');
-      bgGrad.addColorStop(1, '#ABA08C');
-    } else {
-      bgGrad.addColorStop(0, '#171C24');
-      bgGrad.addColorStop(1, '#0A0D12');
-    }
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, W, H);
+    const activeBiomeId: BiomeId = this.floor ? this.floor.biome.id : this.menuPreviewBiome;
+    this.drawParallaxExterior(ctx, W, H, activeBiomeId);
 
     if (!this.assets.loaded) return;
 
-    // Render live animated Citadel Courtyard Diorama behind the Title Screen!
     if (this.state === 'menu' || !this.floor || !this.player) {
       this.renderMenuDiorama(ctx, W, H);
       return;
@@ -2299,17 +2749,16 @@ export class GameEngine {
     ctx.translate(ox + (sx + this.camOffX) * scale, oy + (sy + this.camOffY) * scale);
     ctx.scale(scale, scale);
 
-    // Outer recessed architectural border shadow framing the chamber
     ctx.save();
-    ctx.shadowColor = 'rgba(12, 14, 18, 0.55)';
-    ctx.shadowBlur = 28;
-    ctx.fillStyle = '#181C22';
+    ctx.shadowColor = 'rgba(10, 12, 16, 0.65)';
+    ctx.shadowBlur = 32;
+    ctx.fillStyle = '#14181F';
     ctx.fillRect(-6, -6, ROOM_W + 12, ROOM_H + 12);
     ctx.restore();
 
     const biome = this.floor.biome;
 
-    // 1. Floor Tiles (15x9 interior) + Cistern water caustics shimmer / Foundry steam wisps
+    // 1. Floor Tiles + Cistern Shimmer
     for (let r = 1; r < ROOM_ROWS - 1; r++) {
       for (let c = 1; c < ROOM_COLS - 1; c++) {
         const tIdx = room.floorPattern[r][c];
@@ -2322,10 +2771,36 @@ export class GameEngine {
       }
     }
 
-    // 2. Engraved Architectural Floor Medallion (Centerpiece Landmark per Room Type!)
-    this.drawRoomMedallion(ctx, room, biome);
+    // Perimeter Architectural Brass Floor Trim Line (blends wall-floor boundary cleanly!)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(196, 148, 58, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(TILE_SIZE + 3, TILE_SIZE + 3, ROOM_W - TILE_SIZE * 2 - 6, ROOM_H - TILE_SIZE * 2 - 6);
+    ctx.restore();
 
-    // 3. Weathering, Persistent Combat Battle Scar Decals & Live Fading Bootprints
+    // 2. Engraved Center Medallion + Thermal Synergy Floor Zones
+    this.drawRoomMedallion(ctx, room, biome);
+    for (const z of this.thermalZones) {
+      const ratio = z.life / z.maxLife;
+      ctx.save();
+      const zg = ctx.createRadialGradient(z.x, z.y, 4, z.x, z.y, z.radius);
+      zg.addColorStop(0, `rgba(255, 198, 72, ${0.52 * ratio})`);
+      zg.addColorStop(0.7, `rgba(232, 92, 34, ${0.32 * ratio})`);
+      zg.addColorStop(1, 'rgba(232, 92, 34, 0)');
+      ctx.fillStyle = zg;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 184, 62, ${0.7 * ratio})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(z.x, z.y, z.radius * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Weathering Decals & Live Fading Bootprints
     const decals = this.getOrCreateDecals(room.id, biome.id);
     for (const d of decals) this.drawFloorDecal(ctx, d);
     for (const fp of this.footprints) {
@@ -2340,10 +2815,10 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 4. Inner Wall Ambient Occlusion (AO) Drop Shadows (grounds walls in 3D!)
+    // 4. Inner Wall Ambient Occlusion
     this.drawWallAmbientOcclusion(ctx);
 
-    // 5. Perimeter Fortress Walls + Architectural Doors
+    // 5. Perimeter Fortress Walls + Doors + North Wall Architectural Sconces
     const midC = Math.floor(ROOM_COLS / 2);
     const midR = Math.floor(ROOM_ROWS / 2);
     for (let r = 0; r < ROOM_ROWS; r++) {
@@ -2369,6 +2844,26 @@ export class GameEngine {
           this.assets.drawBiomeTile(ctx, biome.id, 2, c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
         }
       }
+    }
+
+    // North-Wall Mounted Architectural Sconces / Light Fixtures (columns 3 & 11)
+    for (const scCol of [3, ROOM_COLS - 4]) {
+      const sxp = scCol * TILE_SIZE + TILE_SIZE / 2;
+      const syp = TILE_SIZE - 8;
+      ctx.save();
+      ctx.fillStyle = '#2B303A';
+      ctx.strokeStyle = '#C8963E';
+      ctx.lineWidth = 2;
+      ctx.fillRect(sxp - 9, syp - 12, 18, 12);
+      ctx.strokeRect(sxp - 9, syp - 12, 18, 12);
+      const flick = 0.78 + 0.22 * Math.sin(this.worldTime * 11 + scCol);
+      const lightCol = biome.id === 'cistern' ? `rgba(116, 232, 245, ${0.32 * flick})` : `rgba(255, 182, 72, ${0.34 * flick})`;
+      ctx.fillStyle = biome.id === 'cistern' ? '#A6F4FF' : '#FFD472';
+      ctx.beginPath();
+      ctx.arc(sxp, syp - 6, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      this.drawLightHalo(ctx, sxp, syp + 12, 82 * flick, lightCol);
+      ctx.restore();
     }
 
     // 6. Floor Mechanical Hazards
@@ -2402,30 +2897,58 @@ export class GameEngine {
       }
     }
 
-    // 7. Crisp Enemy Telegraph Danger Zones
+    // 7. FILLING TELEGRAPH PROGRESS CONES & LINES (0% -> 100% Exact Dodge Readability!)
     this.drawEnemyTelegraphs(ctx);
 
-    // 8. Depth-sorted Drawables (Obstacles, Pickups, Ghosts, Player, Enemies)
+    // 8. Depth-sorted Drawables (Obstacles/Barrels, Turrets, Pickups, Ghosts, Player, Enemies)
     const drawList: Array<{ sortY: number; draw: () => void }> = [];
 
     for (const o of room.obstacles) {
       drawList.push({
         sortY: o.y + o.h,
         draw: () => {
-          // Soft ambient contact shadow
           ctx.fillStyle = 'rgba(14, 16, 22, 0.34)';
           ctx.beginPath();
           ctx.ellipse(o.x + o.w / 2, o.y + o.h - 2, o.w * 0.52, 10, 0, 0, Math.PI * 2);
           ctx.fill();
-          this.assets.drawBiomeTile(ctx, biome.id, o.tileIndex, o.x - 4, o.y - 8, o.w + 8, o.h + 12);
-          // Flickering warm light glow on braziers / beacons (tileIndex 6)
+          const shakeX = o.fuseTimer !== undefined ? (Math.random() - 0.5) * 6 : 0;
+          this.assets.drawBiomeTile(ctx, biome.id, o.tileIndex, o.x - 4 + shakeX, o.y - 8, o.w + 8, o.h + 12);
+
+          // Distinct Pressurized Explosive Barrel Indicator Band & Warning Valve!
+          if (o.explosive) {
+            ctx.save();
+            const pulse = o.fuseTimer !== undefined ? 0.5 + 0.5 * Math.sin(this.worldTime * 40) : 0.65;
+            ctx.strokeStyle = o.fuseTimer !== undefined ? '#FFF3B0' : '#F28B30';
+            ctx.fillStyle = o.fuseTimer !== undefined ? `rgba(255, 112, 34, ${0.5 + pulse * 0.45})` : 'rgba(235, 110, 36, 0.85)';
+            ctx.lineWidth = 2;
+            const bx = o.x + o.w / 2 + shakeX;
+            const by = o.y + o.h * 0.42;
+            ctx.beginPath();
+            ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#181C22';
+            ctx.font = '900 10px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('!', bx, by + 0.5);
+            if (o.fuseTimer !== undefined) {
+              this.drawLightHalo(ctx, bx, by, 68, 'rgba(255, 128, 38, 0.45)');
+            }
+            ctx.restore();
+          }
+
           if (o.tileIndex === 6 && biome.id !== 'cistern') {
-            this.drawLightHalo(ctx, o.x + o.w / 2, o.y + o.h * 0.35, 76 + Math.sin(this.worldTime * 7 + o.x) * 6, 'rgba(255, 166, 62, 0.24)');
+            this.drawLightHalo(ctx, o.x + o.w / 2, o.y + o.h * 0.35, 82 + Math.sin(this.worldTime * 7 + o.x) * 6, 'rgba(255, 166, 62, 0.28)');
           } else if (o.tileIndex === 6 && biome.id === 'cistern') {
-            this.drawLightHalo(ctx, o.x + o.w / 2, o.y + o.h * 0.45, 62 + Math.sin(this.worldTime * 4 + o.x) * 4, 'rgba(92, 212, 224, 0.18)');
+            this.drawLightHalo(ctx, o.x + o.w / 2, o.y + o.h * 0.45, 68 + Math.sin(this.worldTime * 4 + o.x) * 4, 'rgba(92, 212, 224, 0.22)');
           }
         },
       });
+    }
+
+    for (const t of this.turrets) {
+      drawList.push({ sortY: t.y, draw: () => this.drawTurret(ctx, t) });
     }
 
     for (const pk of this.pickups) {
@@ -2454,7 +2977,7 @@ export class GameEngine {
     drawList.sort((a, b) => a.sortY - b.sortY);
     for (const item of drawList) item.draw();
 
-    // Aerodynamic translucent Dash Ribbon trailing behind hero!
+    // Aerodynamic translucent Dash Ribbon
     if (this.dashRibbonAlpha > 0.02) {
       ctx.save();
       const grad = ctx.createLinearGradient(this.dashRibbonStartX, this.dashRibbonStartY, this.player.x, this.player.y - 14);
@@ -2470,18 +2993,18 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 9. Procedural Ribbon Slashes, Shockwaves, Projectile Trails & Shaped Particles
+    // 9. Procedural Ribbon Slashes, Shockwaves, Projectile Trails & 2.5D Bouncing Particles
     this.drawSlashesAndRings(ctx);
     this.drawProjectilesWithTrails(ctx);
     this.drawParticles(ctx);
 
-    // 10. Atmospheric Lighting Pass (Sunbeams / Biome Motes / Subtle Vignette)
+    // 10. Dynamic Atmospheric Lighting Pass + Biome Motes
     this.drawAtmosphericOverlay(ctx, biome.id);
 
-    // 11. Floating Combat Numbers (Spring Scale Pop!)
+    // 11. Floating Combat Numbers
     this.drawFloatingNumbers(ctx);
 
-    // 12. Crisp Engraved Brass Aiming Reticle + 3-Hit Combo Diamond Pips on Desktop
+    // 12. Engraved Brass Aiming Reticle + 3-Hit Combo Pips
     if (!this.input.touchState.visible && this.state === 'playing') {
       const m = this.input.mouseWorld;
       ctx.save();
@@ -2506,7 +3029,6 @@ export class GameEngine {
         ctx.stroke();
       }
       ctx.restore();
-      // 3-Hit Combo pips underneath reticle when melee hero is chaining strikes
       if (!HERO_LOADOUTS[this.player.heroId].projectileMode && this.player.comboResetTimer > 0) {
         for (let c = 0; c < 3; c++) {
           const px = (c - 1) * 8;
@@ -2530,31 +3052,14 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 13. Dramatic Boss Chamber Entrance Banner
+    // 13. Dramatic Biome Ascent / Boss Entrance Architectural Banners
     if (this.bossBannerTimer > 0) {
-      const fade = Math.min(1, this.bossBannerTimer * 2, (2.4 - this.bossBannerTimer) * 4);
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, fade);
-      const bw = 460;
-      const bh = 62;
-      const bx = (ROOM_W - bw) / 2;
-      const by = ROOM_H - 118;
-      ctx.fillStyle = 'rgba(18, 22, 30, 0.9)';
-      ctx.fillRect(bx, by, bw, bh);
-      ctx.strokeStyle = '#E0A43E';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(bx, by, bw, bh);
-      ctx.fillStyle = '#F8D482';
-      ctx.font = "900 22px 'Cinzel', Georgia, serif";
-      ctx.textAlign = 'center';
-      ctx.fillText(this.bossBannerTitle, ROOM_W / 2, by + 29);
-      ctx.fillStyle = '#CFC6B4';
-      ctx.font = "700 12px 'Plus Jakarta Sans', system-ui, sans-serif";
-      ctx.fillText(this.bossBannerSub.toUpperCase(), ROOM_W / 2, by + 49);
-      ctx.restore();
+      this.drawCenterBanner(ctx, this.bossBannerTitle, this.bossBannerSub, this.bossBannerTimer, 2.4, '#E0523E');
+    } else if (this.biomeBannerTimer > 0) {
+      this.drawCenterBanner(ctx, this.biomeBannerName, this.biomeBannerSub, this.biomeBannerTimer, 2.4, '#E4AB44');
     }
 
-    // Low-HP subtle crimson corner alert pulse (< 28% HP)
+    // Low-HP alert pulse
     if (this.player.alive && this.player.hp / Math.max(1, this.player.maxHp) < 0.28) {
       const lowPulse = 0.14 + 0.1 * Math.sin(this.worldTime * 6.5);
       const lg = ctx.createRadialGradient(ROOM_W / 2, ROOM_H / 2, ROOM_H * 0.36, ROOM_W / 2, ROOM_H / 2, ROOM_W * 0.62);
@@ -2564,7 +3069,7 @@ export class GameEngine {
       ctx.fillRect(0, 0, ROOM_W, ROOM_H);
     }
 
-    // Sleek On-Canvas Combo Chain Badge (3x+ Hits)
+    // On-Canvas Combo Chain Badge
     if (this.comboChain >= 3 && this.state === 'playing') {
       ctx.save();
       const pop = Math.min(1.15, 0.92 + (this.comboChainTimer / 3.5) * 0.18);
@@ -2583,7 +3088,6 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Room enter transition & tactile damage / clear edge pulses
     if (this.roomTransitionAlpha > 0.01) {
       ctx.fillStyle = `rgba(18, 20, 26, ${this.roomTransitionAlpha * 0.48})`;
       ctx.fillRect(0, 0, ROOM_W, ROOM_H);
@@ -2631,8 +3135,150 @@ export class GameEngine {
     }
   }
 
+  /** Biome-specific Animated Parallax Architectural Exterior framing the chamber! */
+  private drawParallaxExterior(ctx: CanvasRenderingContext2D, W: number, H: number, biomeId: BiomeId): void {
+    const bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.25, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+    if (this.theme === 'light') {
+      if (biomeId === 'foundry') { bgGrad.addColorStop(0, '#CFC8BE'); bgGrad.addColorStop(1, '#988F84'); }
+      else if (biomeId === 'cistern') { bgGrad.addColorStop(0, '#C2D4D6'); bgGrad.addColorStop(1, '#849FA4'); }
+      else if (biomeId === 'obsidian') { bgGrad.addColorStop(0, '#BFC4CC'); bgGrad.addColorStop(1, '#7D8492'); }
+      else { bgGrad.addColorStop(0, '#DFD3BC'); bgGrad.addColorStop(1, '#AE9C7F'); }
+    } else {
+      if (biomeId === 'foundry') { bgGrad.addColorStop(0, '#221B17'); bgGrad.addColorStop(1, '#0C0A09'); }
+      else if (biomeId === 'cistern') { bgGrad.addColorStop(0, '#132227'); bgGrad.addColorStop(1, '#070F12'); }
+      else if (biomeId === 'obsidian') { bgGrad.addColorStop(0, '#1B1D26'); bgGrad.addColorStop(1, '#090A0F'); }
+      else { bgGrad.addColorStop(0, '#1F1B16'); bgGrad.addColorStop(1, '#0C0A08'); }
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    const px = this.camOffX * 0.55;
+    const py = this.camOffY * 0.55;
+    ctx.translate(px, py);
+
+    if (biomeId === 'foundry') {
+      // Colossal slowly turning interlocking brass silhouette gears outside the foundry walls!
+      const col = this.theme === 'light' ? 'rgba(92, 68, 36, 0.16)' : 'rgba(218, 152, 56, 0.14)';
+      this.drawParallaxGear(ctx, W * 0.08, H * 0.25, 130, 12, this.worldTime * 0.18, col);
+      this.drawParallaxGear(ctx, W * 0.92, H * 0.72, 155, 14, -this.worldTime * 0.14, col);
+      this.drawParallaxGear(ctx, W * 0.94, H * 0.2, 95, 10, this.worldTime * 0.25, col);
+    } else if (biomeId === 'cistern') {
+      // Subterranean shimmering waterfall bands in deep side channels
+      ctx.fillStyle = this.theme === 'light' ? 'rgba(42, 132, 148, 0.12)' : 'rgba(84, 212, 228, 0.12)';
+      for (const sx of [W * 0.04, W * 0.93]) {
+        const flow = (this.worldTime * 48) % 60;
+        for (let y = -60 + flow; y < H + 60; y += 60) {
+          ctx.fillRect(sx, y, 28, 34);
+        }
+      }
+    } else if (biomeId === 'obsidian') {
+      // Angular basalt spires framing left & right horizons
+      ctx.fillStyle = this.theme === 'light' ? 'rgba(46, 52, 66, 0.14)' : 'rgba(216, 134, 48, 0.1)';
+      ctx.beginPath();
+      ctx.moveTo(0, H); ctx.lineTo(W * 0.07, H * 0.22); ctx.lineTo(W * 0.14, H); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(W, H); ctx.lineTo(W * 0.93, H * 0.18); ctx.lineTo(W * 0.86, H); ctx.closePath(); ctx.fill();
+    } else {
+      // Sandstone distant desert dune horizon ridges
+      ctx.fillStyle = this.theme === 'light' ? 'rgba(148, 114, 68, 0.14)' : 'rgba(216, 168, 92, 0.09)';
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      ctx.quadraticCurveTo(W * 0.25, H * 0.72, W * 0.5, H * 0.84);
+      ctx.quadraticCurveTo(W * 0.75, H * 0.92, W, H * 0.7);
+      ctx.lineTo(W, H);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawParallaxGear(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, teeth: number, angle: number, color: string): void {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.76, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    for (let i = 0; i < teeth; i++) {
+      ctx.save();
+      ctx.rotate((i / teeth) * Math.PI * 2);
+      ctx.fillRect(-10, -r, 20, r * 0.28);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawCenterBanner(ctx: CanvasRenderingContext2D, title: string, sub: string, timer: number, total: number, borderCol: string): void {
+    const fade = Math.min(1, timer * 2.2, (total - timer) * 4.5);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fade);
+    const bw = 490;
+    const bh = 64;
+    const bx = (ROOM_W - bw) / 2;
+    const by = ROOM_H - 118;
+    ctx.fillStyle = 'rgba(16, 20, 28, 0.92)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.fillStyle = '#F8D482';
+    ctx.font = "900 21px 'Cinzel', Georgia, serif";
+    ctx.textAlign = 'center';
+    ctx.fillText(title, ROOM_W / 2, by + 29);
+    ctx.fillStyle = '#CFC6B4';
+    ctx.font = "700 12px 'Plus Jakarta Sans', system-ui, sans-serif";
+    ctx.fillText(sub.toUpperCase(), ROOM_W / 2, by + 49);
+    ctx.restore();
+  }
+
+  private drawTurret(ctx: CanvasRenderingContext2D, t: TurretEntity): void {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.fillStyle = 'rgba(14, 16, 22, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 18, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Octagonal brass mechanical tripod base
+    ctx.fillStyle = '#3B4452';
+    ctx.strokeStyle = '#181C22';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rotating kinetic bolt-cannon turret barrel
+    ctx.save();
+    ctx.rotate(t.angle);
+    ctx.fillStyle = '#D99E38';
+    ctx.fillRect(0, -5, 22, 10);
+    ctx.strokeRect(0, -5, 22, 10);
+    ctx.fillStyle = '#84DCFF';
+    ctx.fillRect(16, -2.5, 6, 5);
+    ctx.restore();
+
+    // Brass rivet dome cap (purely geometric, zero eyes!)
+    ctx.fillStyle = '#EAB854';
+    ctx.beginPath();
+    ctx.arc(0, 0, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Lifetime progress ring around turret base
+    ctx.strokeStyle = '#7CE2FF';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 20, -Math.PI / 2, -Math.PI / 2 + (t.life / t.maxLife) * Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private renderMenuDiorama(ctx: CanvasRenderingContext2D, W: number, H: number): void {
-    // Full-bleed live animated citadel backdrop behind Title Screen!
     const scale = Math.max(W / ROOM_W, H / ROOM_H);
     const ox = (W - ROOM_W * scale) * 0.5;
     const oy = (H - ROOM_H * scale) * 0.5;
@@ -2650,7 +3296,6 @@ export class GameEngine {
       }
     }
 
-    // Center archway, flickering braziers & live breathing Hero standing guard!
     this.assets.drawBiomeTile(ctx, biomeId, 3, 7 * TILE_SIZE, 0, TILE_SIZE, TILE_SIZE);
     for (const [cx, cy] of [[2.5, 2.4], [12.5, 2.4], [2.5, 6.6], [12.5, 6.6]]) {
       this.assets.drawBiomeTile(ctx, biomeId, 6, cx * TILE_SIZE - 26, cy * TILE_SIZE - 26, 52, 52);
@@ -2666,7 +3311,6 @@ export class GameEngine {
     this.drawAtmosphericOverlay(ctx, biomeId);
     ctx.restore();
 
-    // Soft atmospheric readability veil matched to Light / Dark theme
     ctx.fillStyle = this.theme === 'light' ? 'rgba(244, 237, 224, 0.72)' : 'rgba(13, 17, 23, 0.74)';
     ctx.fillRect(0, 0, W, H);
   }
@@ -2678,7 +3322,13 @@ export class GameEngine {
     ctx.translate(cx, cy);
     const radius = room.type === 'boss' ? 132 : room.type === 'start' ? 96 : 78;
     const accent =
-      room.type === 'boss' ? 'rgba(208, 68, 48, 0.34)' : room.type === 'workshop' ? 'rgba(62, 168, 102, 0.3)' : 'rgba(204, 152, 58, 0.32)';
+      room.type === 'boss'
+        ? 'rgba(208, 68, 48, 0.34)'
+        : room.type === 'workshop'
+          ? 'rgba(62, 168, 102, 0.3)'
+          : room.type === 'shop'
+            ? 'rgba(72, 164, 212, 0.34)'
+            : 'rgba(204, 152, 58, 0.32)';
 
     ctx.strokeStyle = accent;
     ctx.lineWidth = 3;
@@ -2691,7 +3341,6 @@ export class GameEngine {
     ctx.arc(0, 0, radius - 12, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Crisp architectural compass ticks (pure geometry)
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
       ctx.beginPath();
@@ -2700,7 +3349,6 @@ export class GameEngine {
       ctx.stroke();
     }
 
-    // Subtle slowly rotating floor gear outline in Foundry / Boss chambers
     if (biome.id === 'foundry' || room.type === 'boss') {
       ctx.rotate(this.worldTime * 0.25);
       ctx.strokeStyle = 'rgba(26, 30, 38, 0.16)';
@@ -2763,28 +3411,24 @@ export class GameEngine {
     const innerW = ROOM_W - TILE_SIZE * 2;
     const innerH = ROOM_H - TILE_SIZE * 2;
 
-    // Top wall cast shadow (strongest because light comes from top-left!)
     const topG = ctx.createLinearGradient(0, innerY, 0, innerY + 34);
     topG.addColorStop(0, 'rgba(14, 16, 22, 0.42)');
     topG.addColorStop(1, 'rgba(14, 16, 22, 0)');
     ctx.fillStyle = topG;
     ctx.fillRect(innerX, innerY, innerW, 34);
 
-    // Left wall AO
     const leftG = ctx.createLinearGradient(innerX, 0, innerX + 26, 0);
     leftG.addColorStop(0, 'rgba(14, 16, 22, 0.3)');
     leftG.addColorStop(1, 'rgba(14, 16, 22, 0)');
     ctx.fillStyle = leftG;
     ctx.fillRect(innerX, innerY, 26, innerH);
 
-    // Right wall AO
     const rightG = ctx.createLinearGradient(innerX + innerW, 0, innerX + innerW - 22, 0);
     rightG.addColorStop(0, 'rgba(14, 16, 22, 0.24)');
     rightG.addColorStop(1, 'rgba(14, 16, 22, 0)');
     ctx.fillStyle = rightG;
     ctx.fillRect(innerX + innerW - 22, innerY, 22, innerH);
 
-    // Bottom edge subtle lip shadow
     const botG = ctx.createLinearGradient(0, innerY + innerH, 0, innerY + innerH - 22);
     botG.addColorStop(0, 'rgba(14, 16, 22, 0.26)');
     botG.addColorStop(1, 'rgba(14, 16, 22, 0)');
@@ -2797,7 +3441,7 @@ export class GameEngine {
     const cy = y + TILE_SIZE / 2;
     const pulse = 0.55 + 0.45 * Math.sin(this.worldTime * 4.5);
 
-    this.drawLightHalo(ctx, cx, cy, 46 + pulse * 8, isBossDoor ? 'rgba(226, 72, 54, 0.32)' : 'rgba(242, 193, 91, 0.3)');
+    this.drawLightHalo(ctx, cx, cy, 48 + pulse * 8, isBossDoor ? 'rgba(226, 72, 54, 0.34)' : 'rgba(242, 193, 91, 0.32)');
 
     ctx.save();
     ctx.fillStyle = isBossDoor ? `rgba(216, 62, 46, ${0.28 + pulse * 0.2})` : `rgba(234, 182, 66, ${0.24 + pulse * 0.18})`;
@@ -2806,7 +3450,6 @@ export class GameEngine {
     ctx.lineWidth = 2.5;
     ctx.strokeRect(x + 9, y + 9, TILE_SIZE - 18, TILE_SIZE - 18);
 
-    // Animated directional chevron bouncing subtly toward exit
     const bob = Math.sin(this.worldTime * 6) * 3;
     const bx = dir === 'e' ? bob : dir === 'w' ? -bob : 0;
     const by = dir === 's' ? bob : dir === 'n' ? -bob : 0;
@@ -2826,6 +3469,7 @@ export class GameEngine {
 
   private drawLightHalo(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, color: string): void {
     ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
     const g = ctx.createRadialGradient(x, y, 2, x, y, radius);
     g.addColorStop(0, color);
     g.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -2836,6 +3480,7 @@ export class GameEngine {
     ctx.restore();
   }
 
+  /** FILLING TELEGRAPH PROGRESS CONES & LINES (0% -> 100% Exact Impact Timing!) */
   private drawEnemyTelegraphs(ctx: CanvasRenderingContext2D): void {
     for (const e of this.enemies) {
       if (e.state === 'spawn') {
@@ -2848,32 +3493,53 @@ export class GameEngine {
         ctx.stroke();
         ctx.restore();
       } else if (e.state === 'telegraph') {
-        const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 28);
+        const fillProg = Math.max(0.05, Math.min(1, 1 - e.stateTimer / Math.max(0.05, e.telegraphMax)));
         ctx.save();
-        ctx.fillStyle = `rgba(232, 68, 48, ${0.18 + pulse * 0.14})`;
-        ctx.strokeStyle = `rgba(255, 206, 92, ${0.75 + pulse * 0.25})`;
+        ctx.strokeStyle = fillProg > 0.78 ? '#FFF2B2' : 'rgba(255, 206, 92, 0.9)';
         ctx.lineWidth = 2.5;
         if (e.archetype === 'ranged' && !e.isBoss) {
+          const len = 350;
+          ctx.strokeStyle = 'rgba(232, 74, 52, 0.4)';
           ctx.setLineDash([10, 6]);
           ctx.beginPath();
           ctx.moveTo(e.x, e.y - 6);
-          ctx.lineTo(e.x + Math.cos(e.aimAngle) * 350, e.y - 6 + Math.sin(e.aimAngle) * 350);
+          ctx.lineTo(e.x + Math.cos(e.aimAngle) * len, e.y - 6 + Math.sin(e.aimAngle) * len);
+          ctx.stroke();
+          // Bright solid laser-like filling charge line racing outward 0% -> 100%!
+          ctx.setLineDash([]);
+          ctx.strokeStyle = fillProg > 0.8 ? '#FFF2B8' : '#FF8242';
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.moveTo(e.x, e.y - 6);
+          ctx.lineTo(e.x + Math.cos(e.aimAngle) * (len * fillProg), e.y - 6 + Math.sin(e.aimAngle) * (len * fillProg));
           ctx.stroke();
         } else if (e.archetype === 'rusher' || (e.isBoss && e.patternIndex === 1)) {
           ctx.translate(e.x, e.y);
           ctx.rotate(e.aimAngle);
           const len = e.isBoss ? 245 : 185;
           const w = e.radius * 1.45;
+          ctx.fillStyle = 'rgba(232, 68, 48, 0.16)';
           ctx.fillRect(0, -w / 2, len, w);
+          // Filling danger bar racing forward 0% -> 100%!
+          ctx.fillStyle = fillProg > 0.8 ? 'rgba(255, 214, 98, 0.48)' : 'rgba(236, 78, 46, 0.36)';
+          ctx.fillRect(0, -w / 2, len * fillProg, w);
           ctx.strokeRect(0, -w / 2, len, w);
         } else {
           const rad = e.isBoss ? 128 : e.archetype === 'tank' ? 92 : 78;
+          ctx.fillStyle = 'rgba(232, 68, 48, 0.16)';
           ctx.beginPath();
           ctx.moveTo(e.x, e.y);
           ctx.arc(e.x, e.y, rad, e.aimAngle - 0.85, e.aimAngle + 0.85);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
+          // Expanding inner wedge filling from 0% -> 100% radius!
+          ctx.fillStyle = fillProg > 0.8 ? 'rgba(255, 214, 98, 0.48)' : 'rgba(236, 78, 46, 0.38)';
+          ctx.beginPath();
+          ctx.moveTo(e.x, e.y);
+          ctx.arc(e.x, e.y, rad * fillProg, e.aimAngle - 0.85, e.aimAngle + 0.85);
+          ctx.closePath();
+          ctx.fill();
         }
         ctx.restore();
       }
@@ -2902,26 +3568,23 @@ export class GameEngine {
         ctx.arc(0, 0, curR * 0.94, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        // Tapered high-craft curved blade ribbon crescent!
         ctx.rotate(sl.angle);
         if (!sl.clockwise) ctx.scale(1, -1);
-        const startA = -sl.arcSpan * 0.5 + inv * 0.35;
+        const startA = -sl.arcSpan * 0.5 + inv * 0.45;
         const endA = sl.arcSpan * 0.5;
-        ctx.globalAlpha = Math.min(1, ratio * 1.4);
+        ctx.globalAlpha = Math.min(1, ratio * 1.45);
 
-        // Outer glowing sweep
         ctx.strokeStyle = sl.colorOuter;
         ctx.lineCap = 'round';
-        ctx.lineWidth = Math.max(3, 24 * ratio);
+        ctx.lineWidth = Math.max(3, 26 * ratio);
         ctx.beginPath();
         ctx.arc(0, 0, sl.radius, startA, endA);
         ctx.stroke();
 
-        // Crisp white-hot razor core
         ctx.strokeStyle = sl.colorInner;
-        ctx.lineWidth = Math.max(1.5, 9 * ratio);
+        ctx.lineWidth = Math.max(1.5, 10 * ratio);
         ctx.beginPath();
-        ctx.arc(0, 0, sl.radius * 1.03, startA + 0.12, endA);
+        ctx.arc(0, 0, sl.radius * 1.03, startA + 0.14, endA);
         ctx.stroke();
       }
       ctx.restore();
@@ -2931,9 +3594,8 @@ export class GameEngine {
   private drawProjectilesWithTrails(ctx: CanvasRenderingContext2D): void {
     for (const pr of this.projectiles.items) {
       if (!pr.active) continue;
-      // Glowing aerodynamic motion trail ribbon!
       ctx.save();
-      const tailLen = 22;
+      const tailLen = pr.isShrapnel ? 14 : 24;
       const spd = Math.max(1, Math.hypot(pr.vx, pr.vy));
       const tx = pr.x - (pr.vx / spd) * tailLen;
       const ty = pr.y - (pr.vy / spd) * tailLen;
@@ -2942,14 +3604,14 @@ export class GameEngine {
       grad.addColorStop(1, pr.trailColor);
       ctx.strokeStyle = grad;
       ctx.lineCap = 'round';
-      ctx.lineWidth = pr.fromPlayer ? 7 : 6;
+      ctx.lineWidth = pr.isShrapnel ? 4 : pr.fromPlayer ? 7 : 6;
       ctx.beginPath();
       ctx.moveTo(tx, ty);
       ctx.lineTo(pr.x, pr.y);
       ctx.stroke();
       ctx.restore();
 
-      this.assets.drawVfx(ctx, pr.vfxIndex, pr.x, pr.y, pr.fromPlayer ? 29 : 27, pr.angle, 1);
+      this.assets.drawVfx(ctx, pr.vfxIndex, pr.x, pr.y, pr.isShrapnel ? 18 : pr.fromPlayer ? 29 : 27, pr.angle, 1);
     }
   }
 
@@ -2959,70 +3621,89 @@ export class GameEngine {
       const alpha = Math.max(0, pt.life / pt.maxLife);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.translate(pt.x, pt.y);
 
-      if (pt.shape === 'spark') {
-        const ang = Math.atan2(pt.vy, pt.vx);
-        ctx.rotate(ang);
-        ctx.fillStyle = pt.color;
-        ctx.fillRect(-pt.size * 1.4, -pt.size * 0.28, pt.size * 2.8, pt.size * 0.56);
-      } else if (pt.shape === 'shard') {
+      if (pt.shape === 'shard' || pt.shape === 'gear') {
+        // Ground contact shadow beneath bouncing 2.5D debris!
+        ctx.fillStyle = 'rgba(14, 16, 22, 0.32)';
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y + 2, pt.size * 0.65, pt.size * 0.3, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.translate(pt.x, pt.y - pt.z);
         ctx.rotate(pt.angle);
         ctx.fillStyle = pt.color;
         ctx.strokeStyle = '#181C22';
-        ctx.lineWidth = 1.2;
-        ctx.fillRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
-        ctx.strokeRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
-      } else if (pt.shape === 'smoke') {
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(0, 0, pt.size * (0.6 + (1 - alpha) * 0.7), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (pt.shape === 'gleam') {
-        // Razor-sharp 4-point mechanical contact impact star!
-        ctx.rotate(pt.angle);
-        const s = pt.size * (0.5 + alpha * 0.8);
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.moveTo(0, -s);
-        ctx.lineTo(s * 0.22, -s * 0.22);
-        ctx.lineTo(s, 0);
-        ctx.lineTo(s * 0.22, s * 0.22);
-        ctx.lineTo(0, s);
-        ctx.lineTo(-s * 0.22, s * 0.22);
-        ctx.lineTo(-s, 0);
-        ctx.lineTo(-s * 0.22, -s * 0.22);
-        ctx.closePath();
-        ctx.fill();
+        ctx.lineWidth = 1.3;
+        if (pt.shape === 'gear') {
+          ctx.beginPath();
+          ctx.arc(0, 0, pt.size * 0.68, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#181C22';
+          ctx.beginPath();
+          ctx.arc(0, 0, pt.size * 0.25, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
+          ctx.strokeRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
+        }
       } else {
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(0, 0, pt.size * alpha, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.translate(pt.x, pt.y);
+        if (pt.shape === 'spark') {
+          const ang = Math.atan2(pt.vy, pt.vx);
+          ctx.rotate(ang);
+          ctx.fillStyle = pt.color;
+          ctx.fillRect(-pt.size * 1.4, -pt.size * 0.28, pt.size * 2.8, pt.size * 0.56);
+        } else if (pt.shape === 'smoke') {
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, pt.size * (0.6 + (1 - alpha) * 0.7), 0, Math.PI * 2);
+          ctx.fill();
+        } else if (pt.shape === 'gleam') {
+          ctx.rotate(pt.angle);
+          const s = pt.size * (0.5 + alpha * 0.8);
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.moveTo(0, -s); ctx.lineTo(s * 0.22, -s * 0.22); ctx.lineTo(s, 0); ctx.lineTo(s * 0.22, s * 0.22);
+          ctx.lineTo(0, s); ctx.lineTo(-s * 0.22, s * 0.22); ctx.lineTo(-s, 0); ctx.lineTo(-s * 0.22, -s * 0.22);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, pt.size * alpha, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
   }
 
   private drawAtmosphericOverlay(ctx: CanvasRenderingContext2D, biomeId: BiomeId): void {
-    // Diagonal sunlit shafts in Sandstone Courtyard
-    if (biomeId === 'sandstone') {
+    // Diagonal atmospheric shafts (Sandstone golden sunbeam / Cistern overhead skylight)
+    if (biomeId === 'sandstone' || biomeId === 'cistern') {
       ctx.save();
       const beam = ctx.createLinearGradient(120, 0, 480, ROOM_H);
-      beam.addColorStop(0, 'rgba(255, 232, 168, 0.13)');
+      beam.addColorStop(0, biomeId === 'cistern' ? 'rgba(138, 232, 245, 0.11)' : 'rgba(255, 232, 168, 0.14)');
       beam.addColorStop(1, 'rgba(255, 232, 168, 0)');
       ctx.fillStyle = beam;
       ctx.beginPath();
-      ctx.moveTo(140, 0);
-      ctx.lineTo(310, 0);
-      ctx.lineTo(540, ROOM_H);
-      ctx.lineTo(370, ROOM_H);
+      ctx.moveTo(140, 0); ctx.lineTo(310, 0); ctx.lineTo(540, ROOM_H); ctx.lineTo(370, ROOM_H);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // Drifting ambient biome motes (dust, forge embers, cavern mist, obsidian sparks)
+    // Gentle Dynamic Ambient Lighting Depth Rim (slightly richer in Dark Mode & Obsidian!)
+    ctx.save();
+    const vig = ctx.createRadialGradient(ROOM_W / 2, ROOM_H / 2, ROOM_H * 0.38, ROOM_W / 2, ROOM_H / 2, ROOM_W * 0.65);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    const vigAlpha = this.theme === 'dark' || biomeId === 'obsidian' ? 0.3 : 0.14;
+    vig.addColorStop(1, `rgba(12, 15, 22, ${vigAlpha})`);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, ROOM_W, ROOM_H);
+    ctx.restore();
+
     ctx.save();
     for (const m of this.ambientMotes) {
       const flicker = 0.6 + 0.4 * Math.sin(m.phase * 1.8);
@@ -3062,14 +3743,13 @@ export class GameEngine {
     const sheet = this.assets.heroes[p.heroId];
     if (!sheet) return;
 
-    // Dynamic ground contact shadow shrinking slightly on hop
     const shadowScale = Math.max(0.76, 1 - p.hopZ * 0.025);
     ctx.fillStyle = 'rgba(14, 16, 22, 0.4)';
     ctx.beginPath();
     ctx.ellipse(p.x, p.y + 8, 21 * shadowScale, 9 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Diegetic Underfoot Brass Dash Recharge Arc (only while cooling down!)
+    // Diegetic Underfoot Brass Dash Recharge Arc
     const def = HERO_LOADOUTS[p.heroId];
     const dashCd = Math.max(0.01, def.dashCooldown * p.dashCooldownMult);
     if (p.dashCooldown > 0.02 && p.alive) {
@@ -3088,7 +3768,6 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Golden-Cyan Counter-Ready Ring after Perfect Evade!
     if (p.evadeBonusTimer > 0 && p.alive) {
       ctx.save();
       ctx.strokeStyle = '#7CE2FF';
@@ -3110,29 +3789,25 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Sleek diegetic brass directional aim pointer orbiting subtly around hero's front
+    // 360-Degree Diegetic Aiming Pointer & Weapon Cleave/Lance Alignment Line!
     if (p.alive && this.state === 'playing') {
       ctx.save();
       const px = p.x + Math.cos(p.aimAngle) * 32;
       const py = p.y - 6 + Math.sin(p.aimAngle) * 24;
       ctx.translate(px, py);
       ctx.rotate(p.aimAngle);
-      ctx.fillStyle = p.evadeBonusTimer > 0 ? '#7CE2FF' : 'rgba(246, 200, 98, 0.85)';
+      ctx.fillStyle = p.evadeBonusTimer > 0 ? '#7CE2FF' : 'rgba(246, 200, 98, 0.88)';
       ctx.strokeStyle = '#15181F';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(7, 0);
-      ctx.lineTo(-4, -4.5);
-      ctx.lineTo(-2, 0);
-      ctx.lineTo(-4, 4.5);
+      ctx.moveTo(8, 0); ctx.lineTo(-4, -5); ctx.lineTo(-2, 0); ctx.lineTo(-4, 5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
 
-    // 14-Frame True Ground-Pinned Elliptical Animation Mapping:
-    // [0..1] idle, [2..9] 8-frame anatomically correct alternating run cycle, [10] dash, [11] attack, [12] hurt, [13] death
+    // 14-Frame True Ground-Pinned Elliptical Animation Mapping
     let frame = 0;
     let breathY = 1;
     if (!p.alive) frame = 13;
@@ -3147,6 +3822,9 @@ export class GameEngine {
       breathY = 1 + Math.sin(p.animTimer * 4.2) * 0.025;
     }
 
+    // Subtle vertical locomotion cue (tiny depth tilt when striding North/South)
+    const dirScaleX = p.animState === 'move' && Math.abs(p.vy) > Math.abs(p.vx) * 1.3 ? 0.96 : 1.0;
+
     this.assets.drawCharacterFrame(
       ctx,
       sheet,
@@ -3155,7 +3833,7 @@ export class GameEngine {
       p.y + 6 - p.hopZ,
       78,
       p.facingLeft,
-      p.scaleX,
+      p.scaleX * dirScaleX,
       p.scaleY * breathY,
       p.hurtTimer > 0.12,
       p.tiltAngle
@@ -3172,10 +3850,9 @@ export class GameEngine {
       e.state !== 'death' && e.archetype === 'rusher' && !e.isBoss
         ? 5 + Math.sin(e.animPhase) * 4.5
         : e.state === 'move'
-          ? Math.abs(Math.sin(e.animPhase)) * 3.8
+          ? Math.abs(Math.sin(e.animPhase)) * 3.5
           : 0;
 
-    // Ground contact shadow
     ctx.fillStyle = 'rgba(14, 16, 22, 0.36)';
     ctx.beginPath();
     ctx.ellipse(e.x, e.y + 8, e.radius * 1.18, e.radius * 0.46, 0, 0, Math.PI * 2);
@@ -3192,12 +3869,12 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Subtle jitter shake during late telegraph so attacks feel alive!
-    const jitterX = e.state === 'telegraph' && e.stateTimer < 0.22 ? (Math.random() - 0.5) * 4.5 : 0;
+    const jitterX =
+      (e.state === 'telegraph' && e.stateTimer < 0.22) || e.stunTimer > 0 ? (Math.random() - 0.5) * 4.5 : 0;
 
     let frame = 0;
     if (e.state === 'death') frame = 5;
-    else if (e.hurtFlash > 0.05) frame = 4;
+    else if (e.hurtFlash > 0.05 || e.stunTimer > 0) frame = 4;
     else if (e.state === 'telegraph') frame = 2;
     else if (e.state === 'attack') frame = 3;
     else if (e.state === 'move') frame = Math.floor(e.animPhase * 0.9) % 2;
@@ -3215,12 +3892,30 @@ export class GameEngine {
       e.facingLeft,
       e.scaleX,
       e.scaleY,
-      e.hurtFlash > 0,
+      e.hurtFlash > 0 || e.killFlash > 0,
       e.tiltAngle
     );
     ctx.restore();
 
-    // Crisp beveled HP bar above damaged standard enemies
+    // Orbiting dizzy mechanical spark ring when stunned!
+    if (e.stunTimer > 0 && e.state !== 'death') {
+      ctx.save();
+      const hy = e.y - e.drawSize * 0.82;
+      ctx.strokeStyle = '#FFE07D';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(e.x, hy, 18, 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let s = 0; s < 3; s++) {
+        const a = this.worldTime * 7 + (s * Math.PI * 2) / 3;
+        ctx.fillStyle = '#FFF5C4';
+        ctx.beginPath();
+        ctx.arc(e.x + Math.cos(a) * 18, hy + Math.sin(a) * 6, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     if (!e.isBoss && e.state !== 'death' && e.hp < e.maxHp) {
       const bw = e.isElite ? 52 : 42;
       const bh = 6;
@@ -3238,9 +3933,16 @@ export class GameEngine {
   private drawPickup(ctx: CanvasRenderingContext2D, pk: PickupEntity): void {
     const bob = Math.sin(pk.bobPhase) * 4.5;
 
-    if (pk.kind === 'upgrade_pedestal' || pk.kind === 'workshop_bench' || pk.kind === 'portal') {
-      const ringCol = pk.kind === 'portal' ? '#58D6E0' : pk.kind === 'workshop_bench' ? '#4EC97C' : '#F4C662';
-      this.drawLightHalo(ctx, pk.x, pk.y, 64, pk.kind === 'portal' ? 'rgba(88, 214, 224, 0.28)' : 'rgba(244, 198, 98, 0.26)');
+    if (pk.kind === 'upgrade_pedestal' || pk.kind === 'workshop_bench' || pk.kind === 'shop_counter' || pk.kind === 'portal') {
+      const ringCol =
+        pk.kind === 'portal'
+          ? '#58D6E0'
+          : pk.kind === 'workshop_bench'
+            ? '#4EC97C'
+            : pk.kind === 'shop_counter'
+              ? '#5BB5E6'
+              : '#F4C662';
+      this.drawLightHalo(ctx, pk.x, pk.y, 68, pk.kind === 'portal' ? 'rgba(88, 214, 224, 0.3)' : 'rgba(244, 198, 98, 0.28)');
 
       ctx.save();
       ctx.fillStyle = 'rgba(18, 22, 28, 0.5)';
@@ -3253,11 +3955,17 @@ export class GameEngine {
       ctx.ellipse(pk.x, pk.y + 10, 34 + Math.sin(pk.bobPhase) * 3, 17, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      const iconIdx = pk.kind === 'portal' ? 15 : pk.kind === 'workshop_bench' ? 13 : 12;
+      const iconIdx = pk.kind === 'portal' ? 15 : pk.kind === 'workshop_bench' ? 13 : pk.kind === 'shop_counter' ? 14 : 12;
       this.assets.drawVfx(ctx, iconIdx, pk.x, pk.y - 8 + bob, 46);
 
       const label =
-        pk.kind === 'portal' ? 'ASCEND GATE' : pk.kind === 'workshop_bench' ? 'WORKSHOP BENCH' : 'TACTICAL MODULE';
+        pk.kind === 'portal'
+          ? 'ASCEND GATE'
+          : pk.kind === 'workshop_bench'
+            ? 'WORKSHOP BENCH'
+            : pk.kind === 'shop_counter'
+              ? 'QUARTERMASTER SHOP'
+              : 'TACTICAL MODULE';
       ctx.font = "800 12px 'Cinzel', Georgia, serif";
       ctx.textAlign = 'center';
       ctx.lineWidth = 3.5;
@@ -3286,12 +3994,13 @@ export class GameEngine {
     const boss = this.enemies.find((e) => e.isBoss && e.state !== 'death');
     const def = HERO_LOADOUTS[p.heroId];
     const dashCd = Math.max(0.01, def.dashCooldown * p.dashCooldownMult);
+    const skillMax = Math.max(0.01, p.skillMaxCooldown);
     const clearedRooms = Array.from(this.floor.rooms.values()).filter((r) => r.cleared).length;
 
     let interactPrompt: string | null = null;
     for (const pk of this.pickups) {
       if (
-        (pk.kind === 'upgrade_pedestal' || pk.kind === 'workshop_bench' || pk.kind === 'portal') &&
+        (pk.kind === 'upgrade_pedestal' || pk.kind === 'workshop_bench' || pk.kind === 'shop_counter' || pk.kind === 'portal') &&
         Math.hypot(p.x - pk.x, p.y - pk.y) < 92
       ) {
         interactPrompt =
@@ -3299,7 +4008,9 @@ export class GameEngine {
             ? 'Enter Citadel Gate to Ascend'
             : pk.kind === 'workshop_bench'
               ? 'Press E or Step Onto Workshop Bench'
-              : 'Step Onto Tactical Module Pedestal';
+              : pk.kind === 'shop_counter'
+                ? 'Press E or Step Onto Quartermaster Counter'
+                : 'Step Onto Tactical Module Pedestal';
       }
     }
 
@@ -3309,7 +4020,12 @@ export class GameEngine {
       armor: Math.ceil(p.armor),
       maxArmor: p.maxArmor,
       dashReadyRatio: Math.max(0, Math.min(1, 1 - p.dashCooldown / dashCd)),
+      skillReadyRatio: Math.max(0, Math.min(1, 1 - p.skillCooldown / skillMax)),
+      skillName: def.skill.name,
+      skillCooldownLeft: Math.ceil(p.skillCooldown),
       comboStep: p.comboStep,
+      overclockLevel: this.overclockLevel,
+      synergyCount: this.activeSynergies.size,
       biomeIndex: this.currentBiomeIndex,
       biomeName: this.floor.biome.name,
       roomType: room.type.toUpperCase(),

@@ -29,16 +29,20 @@ export interface PlayerEntity {
   lastStepFoot: number;
   evadeBonusTimer: number;
   evadeTriggeredThisDash: boolean;
-  comboStep: number; // 0, 1, 2 (Finisher!)
+  comboStep: number;
   comboResetTimer: number;
 
-  // Combat & dash timers
+  // Combat, Dash & Signature Skill Timers
   attackCooldown: number;
   attackAnimTimer: number;
   dashTimer: number;
   dashCooldown: number;
   dashDirX: number;
   dashDirY: number;
+  skillCooldown: number;
+  skillMaxCooldown: number;
+  whirlwindTimer: number;
+  whirlwindTick: number;
   invulnTimer: number;
   hurtTimer: number;
   overdriveTimer: number;
@@ -99,8 +103,11 @@ export interface EnemyEntity {
 
   state: 'spawn' | 'idle' | 'move' | 'telegraph' | 'attack' | 'recover' | 'hurt' | 'death';
   stateTimer: number;
+  telegraphMax: number;
+  stunTimer: number;
   attackCooldown: number;
   hurtFlash: number;
+  killFlash: number;
   deathTimer: number;
   patternIndex: number;
   chargeDirX: number;
@@ -110,6 +117,7 @@ export interface EnemyEntity {
 
 export interface ProjectileEntity extends PooledItem {
   fromPlayer: boolean;
+  isShrapnel: boolean;
   x: number;
   y: number;
   prevX: number;
@@ -133,12 +141,15 @@ export interface ParticleEntity extends PooledItem {
   y: number;
   vx: number;
   vy: number;
+  z: number;
+  vz: number;
+  bounces: number;
   size: number;
   color: string;
   life: number;
   maxLife: number;
   gravity: number;
-  shape: 'dot' | 'spark' | 'shard' | 'smoke' | 'ring' | 'gleam';
+  shape: 'dot' | 'spark' | 'shard' | 'smoke' | 'ring' | 'gleam' | 'gear';
   angle: number;
   spin: number;
 }
@@ -172,7 +183,7 @@ export interface FloatingText extends PooledItem {
 
 export interface PickupEntity {
   id: number;
-  kind: 'salvage' | 'repair' | 'armor' | 'upgrade_pedestal' | 'workshop_bench' | 'portal';
+  kind: 'salvage' | 'repair' | 'armor' | 'upgrade_pedestal' | 'workshop_bench' | 'shop_counter' | 'portal';
   x: number;
   y: number;
   vx: number;
@@ -180,6 +191,27 @@ export interface PickupEntity {
   value: number;
   bobPhase: number;
   collected: boolean;
+}
+
+export interface TurretEntity {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  fireTimer: number;
+  damage: number;
+}
+
+export interface ThermalZoneEntity {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickTimer: number;
+  damage: number;
 }
 
 export interface GhostTrail {

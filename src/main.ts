@@ -39,6 +39,7 @@ async function bootstrap(): Promise<void> {
     onHudUpdate: (hud) => ui.updateHud(hud),
     onUpgradeChoice: (choices, source) => ui.openUpgradeModal(choices, source),
     onWorkshopOpen: (hp, maxHp) => ui.openRoomWorkshopModal(hp, maxHp),
+    onShopOpen: (runSalvage, purchases) => ui.openShopModal(runSalvage, purchases),
     onOfferRevive: (summary) => ui.openReviveModal(summary),
     onRunEnded: (summary) => ui.openRunSummaryModal(summary),
     onToast: (msg) => ui.showToast(msg),

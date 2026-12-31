@@ -111,6 +111,8 @@ export function createDefaultSave(): SaveData {
     selectedHero: 'vanguard',
     unlockedHeroes: ['vanguard'],
     unlockedBiomes: 1,
+    maxOverclockUnlocked: 0,
+    selectedOverclock: 0,
     metaLevels: {
       hull_plating: 0,
       forged_alloy: 0,

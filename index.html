@@ -49,15 +49,30 @@
               </div>
             </div>
             <div class="hud-counters">
-              <div class="hud-token">
+              <div class="hud-token" title="Expedition Salvage Cores">
                 <svg class="svg-ico gold-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
                 <strong id="hud-salvage">0</strong>
               </div>
-              <div class="hud-token">
+              <div class="hud-token" title="Installed Tactical Modules">
                 <svg class="svg-ico steel-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4 7v5c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-4Z"/></svg>
                 <strong id="hud-mods">0</strong>
               </div>
+              <div id="hud-synergies-wrap" class="hud-token hud-synergy-token hidden" title="Active Blueprint Synergies">
+                <svg class="svg-ico gold-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="12 2 15 9 22 9 16.5 14 18.5 21 12 17 5.5 21 7.5 14 2 9 9 9"/></svg>
+                <strong id="hud-synergies">0</strong>
+              </div>
+              <div id="hud-overclock-badge" class="hud-token hud-oc-badge hidden" title="Citadel Overclock Ascension">OC I</div>
             </div>
+            <button id="hud-skill-btn" class="hud-skill-btn ready" type="button" title="Cast Signature Skill (Q / K)">
+              <span class="skill-key-cap">Q</span>
+              <div class="skill-info">
+                <span id="hud-skill-name" class="skill-name">Whirlwind Cleave</span>
+                <div class="skill-track">
+                  <div id="hud-skill-fill" class="skill-fill" style="width: 100%"></div>
+                </div>
+              </div>
+              <span id="hud-skill-cd" class="skill-cd">RDY</span>
+            </button>
           </div>
 
           <div class="hud-top-center">
@@ -104,6 +119,10 @@
               <span>MOVE</span>
             </div>
             <div class="touch-right-pads">
+              <button id="touch-skill-btn" class="touch-medallion skill-medallion" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
+                <span>SKILL</span>
+              </button>
               <button id="touch-dash-btn" class="touch-medallion dash-medallion" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h12M13 6l6 6-6 6"/></svg>
                 <span>DASH</span>
@@ -156,6 +175,7 @@
 
                 <p id="title-hero-desc" class="narrative-text"></p>
                 <div id="title-hero-stats" class="metrics-strip"></div>
+                <div id="title-hero-skill" class="skill-preview-bar"></div>
 
                 <!-- Timestamp Offline Salvage Banner -->
                 <div id="offline-banner" class="offline-strip hidden">
@@ -170,9 +190,15 @@
                 </div>
 
                 <div class="launch-bar">
-                  <div class="biome-field">
-                    <label for="biome-select">Deployment Wing</label>
-                    <select id="biome-select"></select>
+                  <div class="launch-selects">
+                    <div class="biome-field">
+                      <label for="biome-select">Deployment Wing</label>
+                      <select id="biome-select"></select>
+                    </div>
+                    <div class="biome-field overclock-field">
+                      <label for="overclock-select">Overclock</label>
+                      <select id="overclock-select"></select>
+                    </div>
                   </div>
                   <button id="btn-play" class="forge-btn primary play-cta" type="button">
                     <svg class="svg-ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>

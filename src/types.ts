@@ -1,13 +1,19 @@
 export type BiomeId = 'sandstone' | 'foundry' | 'cistern' | 'obsidian';
 export type HeroId = 'vanguard' | 'strider' | 'bastion' | 'engineer';
 export type EnemyArchetype = 'melee' | 'ranged' | 'tank' | 'rusher';
-export type RoomType = 'start' | 'combat' | 'armory' | 'workshop' | 'challenge' | 'boss';
+export type RoomType = 'start' | 'combat' | 'armory' | 'workshop' | 'shop' | 'challenge' | 'boss';
 export type ThemeMode = 'light' | 'dark';
 export type Direction = 'north' | 'south' | 'east' | 'west';
 
 export interface Vec2 {
   x: number;
   y: number;
+}
+
+export interface HeroSkillDef {
+  name: string;
+  description: string;
+  cooldown: number;
 }
 
 export interface HeroLoadoutDef {
@@ -22,11 +28,12 @@ export interface HeroLoadoutDef {
   damage: number;
   attackCooldown: number;
   attackRange: number;
-  attackArc: number; // radians
+  attackArc: number;
   dashSpeed: number;
   dashCooldown: number;
-  projectileMode: boolean; // Engineer fires kinetic lance darts + close poke
+  projectileMode: boolean;
   accentColor: string;
+  skill: HeroSkillDef;
 }
 
 export interface BiomeDef {
@@ -55,6 +62,13 @@ export interface UpgradeDef {
   description: string;
   maxStacks: number;
   iconKey: string;
+}
+
+export interface SynergyDef {
+  id: string;
+  name: string;
+  requires: [string, string];
+  description: string;
 }
 
 export interface MetaUpgradeDef {
@@ -98,8 +112,8 @@ export interface SaveStats {
 
 export interface GameSettings {
   theme: ThemeMode;
-  sfxVolume: number; // 0..1
-  ambientVolume: number; // 0..1
+  sfxVolume: number;
+  ambientVolume: number;
   screenShake: boolean;
   touchControls: 'auto' | 'on' | 'off';
   onboardingCompleted: boolean;
@@ -111,11 +125,13 @@ export interface SaveData {
   selectedHero: HeroId;
   unlockedHeroes: HeroId[];
   unlockedBiomes: number; // 1..4
+  maxOverclockUnlocked: number; // 0..5 (Ascension ranks!)
+  selectedOverclock: number; // 0..5
   metaLevels: Record<string, number>;
   stats: SaveStats;
   claimedAchievements: string[];
-  dailyStreak: number; // 0..7
-  lastDailyClaimDate: string; // YYYY-MM-DD
+  dailyStreak: number;
+  lastDailyClaimDate: string;
   lastActiveTimestamp: number;
   removeAdsOwned: boolean;
   ratedApp: boolean;
@@ -129,6 +145,8 @@ export interface RoomObstacle {
   h: number;
   tileIndex: number; // 4=pillar, 6=brazier/basin, 7=crate/barrel, 8=debris
   destructible: boolean;
+  explosive?: boolean;
+  fuseTimer?: number;
   hp: number;
   blocksProjectiles: boolean;
 }
@@ -154,9 +172,10 @@ export interface RoomData {
   visited: boolean;
   obstacles: RoomObstacle[];
   hazards: RoomHazard[];
-  floorPattern: number[][]; // 0 or 1 tile variant
+  floorPattern: number[][];
   rewardClaimed: boolean;
   workshopUsed: boolean;
+  shopPurchases: { repair: boolean; armor: boolean; module: boolean };
   challengeTimer: number;
   challengeActive: boolean;
   waveCount: number;
@@ -175,6 +194,7 @@ export interface RunSummary {
   victory: boolean;
   biomeReached: number;
   biomeName: string;
+  overclockLevel: number;
   roomsCleared: number;
   enemiesDefeated: number;
   bossesDefeated: number;

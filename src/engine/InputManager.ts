@@ -9,6 +9,7 @@ export interface TouchControlState {
   joyCurrentY: number;
   attackPressed: boolean;
   dashPressed: boolean;
+  skillPressed: boolean;
 }
 
 /**
@@ -28,6 +29,7 @@ export class InputManager {
 
   private dashBufferTimer = 0;
   private attackBufferTimer = 0;
+  private skillBufferTimer = 0;
   private interactQueued = false;
   private pauseQueued = false;
 
@@ -36,6 +38,7 @@ export class InputManager {
   private joyVec: Vec2 = { x: 0, y: 0 };
   private attackPointerId: number | null = null;
   private dashPointerId: number | null = null;
+  private skillPointerId: number | null = null;
   public touchState: TouchControlState = {
     visible: false,
     joyActive: false,
@@ -45,6 +48,7 @@ export class InputManager {
     joyCurrentY: 460,
     attackPressed: false,
     dashPressed: false,
+    skillPressed: false,
   };
 
   private canvas: HTMLCanvasElement;
@@ -97,6 +101,9 @@ export class InputManager {
         }
         if (code === 'KeyJ') {
           this.attackBufferTimer = 0.12;
+        }
+        if (code === 'KeyQ' || code === 'KeyK') {
+          this.skillBufferTimer = 0.16;
         }
         if (code === 'KeyE') {
           this.interactQueued = true;
@@ -219,13 +226,21 @@ export class InputManager {
         this.dashPointerId = null;
         this.touchState.dashPressed = false;
       }
+      if (e.pointerId === this.skillPointerId) {
+        this.skillPointerId = null;
+        this.touchState.skillPressed = false;
+      }
     };
 
     window.addEventListener('pointerup', releasePointer);
     window.addEventListener('pointercancel', releasePointer);
   }
 
-  public bindTouchButtons(attackBtn: HTMLElement | null, dashBtn: HTMLElement | null): void {
+  public bindTouchButtons(
+    attackBtn: HTMLElement | null,
+    dashBtn: HTMLElement | null,
+    skillBtn?: HTMLElement | null
+  ): void {
     if (attackBtn) {
       attackBtn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -250,11 +265,24 @@ export class InputManager {
         this.dashBufferTimer = 0.16;
       });
     }
+    if (skillBtn) {
+      skillBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onAnyInteraction();
+        this.usingTouch = true;
+        this.updateTouchVisibility();
+        this.skillPointerId = e.pointerId;
+        this.touchState.skillPressed = true;
+        this.skillBufferTimer = 0.18;
+      });
+    }
   }
 
   public tick(dt: number): void {
     if (this.dashBufferTimer > 0) this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
     if (this.attackBufferTimer > 0) this.attackBufferTimer = Math.max(0, this.attackBufferTimer - dt);
+    if (this.skillBufferTimer > 0) this.skillBufferTimer = Math.max(0, this.skillBufferTimer - dt);
     if (this.mouseAimTimer > 0) this.mouseAimTimer = Math.max(0, this.mouseAimTimer - dt);
   }
 
@@ -289,6 +317,18 @@ export class InputManager {
     return false;
   }
 
+  public consumeSkill(): boolean {
+    if (this.skillBufferTimer > 0) {
+      this.skillBufferTimer = 0;
+      return true;
+    }
+    return false;
+  }
+
+  public triggerSkillFromUI(): void {
+    this.skillBufferTimer = 0.18;
+  }
+
   public consumeInteract(): boolean {
     if (this.interactQueued) {
       this.interactQueued = false;
@@ -311,12 +351,15 @@ export class InputManager {
     this.joyPointerId = null;
     this.attackPointerId = null;
     this.dashPointerId = null;
+    this.skillPointerId = null;
     this.touchState.joyActive = false;
     this.touchState.attackPressed = false;
     this.touchState.dashPressed = false;
+    this.touchState.skillPressed = false;
     this.joyVec.x = 0;
     this.joyVec.y = 0;
     this.dashBufferTimer = 0;
     this.attackBufferTimer = 0;
+    this.skillBufferTimer = 0;
   }
 }

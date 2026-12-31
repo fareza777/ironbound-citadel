@@ -108,6 +108,7 @@ export function renderMinimap(
     if (r.type === 'boss') fill = '#C83A2C';
     else if (r.type === 'armory') fill = '#CF952C';
     else if (r.type === 'workshop') fill = '#2E9657';
+    else if (r.type === 'shop') fill = '#2E7299';
     else if (r.type === 'challenge') fill = '#BD5D26';
 
     ctx.fillStyle = fill;
@@ -122,7 +123,17 @@ export function renderMinimap(
     ctx.strokeRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH);
 
     const glyph =
-      r.type === 'boss' ? 'B' : r.type === 'armory' ? 'A' : r.type === 'workshop' ? 'W' : r.type === 'challenge' ? '!' : '';
+      r.type === 'boss'
+        ? 'B'
+        : r.type === 'armory'
+          ? 'A'
+          : r.type === 'workshop'
+            ? 'W'
+            : r.type === 'shop'
+              ? '$'
+              : r.type === 'challenge'
+                ? '!'
+                : '';
     if (glyph) {
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 8px Plus Jakarta Sans, system-ui, sans-serif';

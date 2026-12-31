@@ -1,5 +1,5 @@
 import type { HeroId, RunSummary, UpgradeDef } from '../types';
-import { BIOMES, BIOME_ORDER, HERO_LOADOUTS, HERO_ORDER } from '../data/GameData';
+import { BIOMES, BIOME_ORDER, BLUEPRINT_SYNERGIES, HERO_LOADOUTS, HERO_ORDER } from '../data/GameData';
 import type { AssetLoader } from '../engine/AssetLoader';
 import type { AudioEngine } from '../audio/AudioEngine';
 import type { InputManager } from '../engine/InputManager';
@@ -28,6 +28,7 @@ export class UIManager {
   private heroPreviewCanvas = document.getElementById('hero-preview-canvas') as HTMLCanvasElement;
   private hudHeroMini = document.getElementById('hud-hero-mini') as HTMLCanvasElement | null;
   private biomeSelect = document.getElementById('biome-select') as HTMLSelectElement;
+  private overclockSelect = document.getElementById('overclock-select') as HTMLSelectElement;
   private touchControlsEl = document.getElementById('touch-controls')!;
 
   private toastTimer = 0;
@@ -99,6 +100,18 @@ export class UIManager {
       this.engine.setMenuPreview(this.save.data.selectedHero, BIOME_ORDER[idx]);
     });
 
+    this.overclockSelect?.addEventListener('change', () => {
+      const oc = Math.max(0, Math.min(this.save.data.maxOverclockUnlocked, Number(this.overclockSelect.value || 0)));
+      this.save.data.selectedOverclock = oc;
+      this.save.save();
+    });
+
+    click('hud-skill-btn', () => {
+      if (this.engine.state === 'playing') {
+        this.input.triggerSkillFromUI();
+      }
+    });
+
     click('btn-claim-offline', () => {
       const amt = this.save.claimOfflineRewards(false);
       if (amt > 0) {
@@ -121,7 +134,8 @@ export class UIManager {
 
     this.input.bindTouchButtons(
       document.getElementById('touch-attack-btn'),
-      document.getElementById('touch-dash-btn')
+      document.getElementById('touch-dash-btn'),
+      document.getElementById('touch-skill-btn')
     );
   }
 
@@ -176,6 +190,11 @@ export class UIManager {
       <div class="stat-cell"><span>Agility</span><strong>${spd}</strong></div>
     `;
 
+    const skillBar = document.getElementById('title-hero-skill');
+    if (skillBar) {
+      skillBar.innerHTML = `<span class="skill-preview-cap">Q SKILL</span><div><strong>${hero.skill.name}</strong><span>(${hero.skill.cooldown}s) — ${hero.skill.description}</span></div>`;
+    }
+
     const prevIdx = Number(this.biomeSelect.value || 0);
     this.biomeSelect.innerHTML = BIOME_ORDER.map((id, idx) => {
       const b = BIOMES[id];
@@ -185,6 +204,16 @@ export class UIManager {
     const selIdx = Math.min(prevIdx, this.save.data.unlockedBiomes - 1);
     this.biomeSelect.value = String(selIdx);
     this.engine.setMenuPreview(this.save.data.selectedHero, BIOME_ORDER[selIdx]);
+
+    if (this.overclockSelect) {
+      const maxOc = this.save.data.maxOverclockUnlocked || 0;
+      const ocLabels = ['Standard', 'Overclock I (+25%)', 'Overclock II (+50%)', 'Overclock III (+75%)', 'Overclock IV (+100%)', 'Overclock V (+125%)'];
+      this.overclockSelect.innerHTML = ocLabels
+        .map((lbl, idx) => `<option value="${idx}" ${idx <= maxOc ? '' : 'disabled'}>${lbl}${idx <= maxOc ? '' : ' (Win IV)'}</option>`)
+        .join('');
+      const selOc = Math.min(this.save.data.selectedOverclock || 0, maxOc);
+      this.overclockSelect.value = String(selOc);
+    }
 
     document.getElementById('badge-daily')!.classList.toggle('hidden', !this.save.canClaimDaily());
     document.getElementById('badge-ach')!.classList.toggle('hidden', this.save.getClaimableAchievements().length === 0);
@@ -237,13 +266,15 @@ export class UIManager {
       await this.assets.loadAll();
     }
     const startBiome = Math.max(0, Number(this.biomeSelect.value || 0));
+    const maxOc = this.save.data.maxOverclockUnlocked || 0;
+    const overclock = Math.min(maxOc, Math.max(0, Number(this.overclockSelect?.value || 0)));
     this.titleScreen.classList.add('hidden');
     this.hud.classList.remove('hidden');
     this.closeModal();
     this.drawHudHeroMini();
     this.portal.clearMenuBanner();
     this.portal.gameplayStart();
-    this.engine.startNewRun(this.save.data.selectedHero, startBiome);
+    this.engine.startNewRun(this.save.data.selectedHero, startBiome, overclock);
   }
 
   public updateHud(hud: HudSnapshot): void {
@@ -267,6 +298,27 @@ export class UIManager {
     set('hud-biome-name', `${ROMAN[hud.biomeIndex] || hud.biomeIndex + 1}. ${hud.biomeName}`);
     set('hud-room-type', hud.roomType);
     set('hud-room-prog', `${hud.roomsClearedInFloor}/${hud.totalRoomsInFloor}`);
+
+    // Signature Skill Medallion & Touch Button sync
+    const skillReady = hud.skillReadyRatio >= 0.999;
+    set('hud-skill-name', hud.skillName);
+    set('hud-skill-cd', skillReady ? 'RDY' : `${hud.skillCooldownLeft}s`);
+    const skillFill = document.getElementById('hud-skill-fill');
+    if (skillFill) skillFill.style.width = `${hud.skillReadyRatio * 100}%`;
+    document.getElementById('hud-skill-btn')?.classList.toggle('ready', skillReady);
+    document.getElementById('touch-skill-btn')?.classList.toggle('cooling', !skillReady);
+
+    // Blueprint Synergies & Overclock badges
+    const synWrap = document.getElementById('hud-synergies-wrap');
+    if (synWrap) {
+      synWrap.classList.toggle('hidden', hud.synergyCount <= 0);
+      set('hud-synergies', String(hud.synergyCount));
+    }
+    const ocBadge = document.getElementById('hud-overclock-badge');
+    if (ocBadge) {
+      ocBadge.classList.toggle('hidden', hud.overclockLevel <= 0);
+      ocBadge.textContent = `OC ${['I', 'II', 'III', 'IV', 'V'][hud.overclockLevel - 1] || hud.overclockLevel}`;
+    }
 
     const bossWrap = document.getElementById('hud-boss-wrap')!;
     if (hud.bossActive) {
@@ -303,18 +355,20 @@ export class UIManager {
     this.modalCard.innerHTML = '';
   }
 
-  public openUpgradeModal(choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge'): void {
+  public openUpgradeModal(choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge' | 'shop'): void {
     this.upgradeRerollUsed = false;
     this.renderUpgradeModal(choices, source);
   }
 
-  private renderUpgradeModal(choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge'): void {
+  private renderUpgradeModal(choices: UpgradeDef[], source: 'room' | 'armory' | 'challenge' | 'shop'): void {
     const title =
       source === 'armory'
         ? 'Armory Tactical Bench'
         : source === 'challenge'
           ? 'Challenge Chamber Cache'
-          : 'Chamber Cleared — Select 1 Module';
+          : source === 'shop'
+            ? 'Quartermaster Blueprint Cache'
+            : 'Chamber Cleared — Select 1 Module';
 
     this.openModal(`
       <div class="modal-head">
@@ -322,17 +376,24 @@ export class UIManager {
         <span class="role-emblem">Mechanical Blueprint</span>
       </div>
       <div class="modal-body">
-        <p class="narrative-text">Choose one calibrated mechanical module to install directly onto your expedition armor rig. All performance changes engage immediately for the remainder of this expedition.</p>
+        <p class="narrative-text">Choose one calibrated mechanical module to install directly onto your expedition armor rig. Pairing compatible modules automatically activates high-impact Blueprint Synergies.</p>
         <div class="cards-3">
           ${choices
             .map((u) => {
               const stacks = this.engine.installedUpgrades[u.id] || 0;
+              const synMatch = BLUEPRINT_SYNERGIES.find(
+                (s) =>
+                  !this.engine.activeSynergies.has(s.id) &&
+                  ((s.requires[0] === u.id && (this.engine.installedUpgrades[s.requires[1]] || 0) > 0) ||
+                    (s.requires[1] === u.id && (this.engine.installedUpgrades[s.requires[0]] || 0) > 0))
+              );
               return `
                 <button class="choice-card cat-${u.category}" data-upg="${u.id}" type="button">
                   <div>
                     <span class="cat-pill">${u.category} • Rank ${stacks}/${u.maxStacks}</span>
                     <h3>${u.name}</h3>
                     <p>${u.description}</p>
+                    ${synMatch ? `<span class="synergy-badge">SYNERGY: ${synMatch.name}</span>` : ''}
                   </div>
                   <span class="forge-btn small primary">Install Module</span>
                 </button>
@@ -406,6 +467,69 @@ export class UIManager {
       this.closeModal();
       this.engine.applyWorkshopChoice('reinforce');
     });
+  }
+
+  public openShopModal(runSalvage: number, purchases: { repair: boolean; armor: boolean; module: boolean }): void {
+    const render = (salvage: number) => {
+      this.openModal(`
+        <div class="modal-head">
+          <h2>Quartermaster Field Counter</h2>
+          <span class="salvage-crest"><strong>${salvage} Run Cores</strong></span>
+        </div>
+        <div class="modal-body">
+          <p class="narrative-text">Exchange Salvage Cores recovered during this expedition for deterministic field supplies. Every stock item carries a fixed cost with zero randomized draws.</p>
+          <div class="cards-3">
+            <button id="shop-repair" class="choice-card cat-defense" type="button" ${purchases.repair || salvage < 25 ? 'disabled' : ''}>
+              <div>
+                <span class="cat-pill">25 Run Cores</span>
+                <h3>Field Repair Pack</h3>
+                <p>Restore 45% of your maximum Hull HP immediately before advancing.</p>
+              </div>
+              <span class="forge-btn small ${purchases.repair ? 'ghost' : 'primary'}">${purchases.repair ? 'Purchased' : 'Buy (25)'}</span>
+            </button>
+            <button id="shop-armor" class="choice-card cat-utility" type="button" ${purchases.armor || salvage < 30 ? 'disabled' : ''}>
+              <div>
+                <span class="cat-pill">30 Run Cores</span>
+                <h3>Barrier Bulkhead Plate</h3>
+                <p>Increase Max Barrier Armor by +20 and recharge +35 Armor immediately.</p>
+              </div>
+              <span class="forge-btn small ${purchases.armor ? 'ghost' : 'primary'}">${purchases.armor ? 'Purchased' : 'Buy (30)'}</span>
+            </button>
+            <button id="shop-module" class="choice-card cat-offense" type="button" ${purchases.module || salvage < 45 ? 'disabled' : ''}>
+              <div>
+                <span class="cat-pill">45 Run Cores</span>
+                <h3>Tactical Blueprint</h3>
+                <p>Inspect and install 1 of 3 calibrated mechanical modules directly onto your rig.</p>
+              </div>
+              <span class="forge-btn small ${purchases.module ? 'ghost' : 'gold'}">${purchases.module ? 'Purchased' : 'Buy (45)'}</span>
+            </button>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button id="close-shop" class="forge-btn primary" type="button">Return to Chamber</button>
+        </div>
+      `);
+
+      document.getElementById('shop-repair')?.addEventListener('click', () => {
+        if (this.engine.buyShopItem('repair')) {
+          render(Math.max(0, salvage - 25));
+        }
+      });
+      document.getElementById('shop-armor')?.addEventListener('click', () => {
+        if (this.engine.buyShopItem('armor')) {
+          render(Math.max(0, salvage - 30));
+        }
+      });
+      document.getElementById('shop-module')?.addEventListener('click', () => {
+        this.engine.buyShopItem('module');
+      });
+      document.getElementById('close-shop')?.addEventListener('click', () => {
+        this.audio.playUiClick();
+        this.closeModal();
+        this.engine.closeShop();
+      });
+    };
+    render(runSalvage);
   }
 
   public openPauseModal(): void {
@@ -503,10 +627,11 @@ export class UIManager {
   }
 
   private renderRunSummaryModal(s: RunSummary): void {
+    const ocTag = s.overclockLevel > 0 ? ` • Overclock ${['I', 'II', 'III', 'IV', 'V'][s.overclockLevel - 1] || s.overclockLevel}` : '';
     this.openModal(`
       <div class="modal-head">
         <h2>${s.victory ? 'CITADEL CONQUERED' : 'Expedition Concluded'}</h2>
-        <span class="role-emblem">Wing ${ROMAN[s.biomeReached - 1] || s.biomeReached}: ${s.biomeName}</span>
+        <span class="role-emblem">Wing ${ROMAN[s.biomeReached - 1] || s.biomeReached}: ${s.biomeName}${ocTag}</span>
       </div>
       <div class="modal-body">
         <p class="narrative-text">${
@@ -561,22 +686,22 @@ export class UIManager {
         <span class="role-emblem">Field Manual</span>
       </div>
       <div class="modal-body">
-        <p class="narrative-text">Welcome to Ironbound Citadel, a precision 2D mechanical action roguelike. Advance through procedurally connected chambers, chain 3-hit melee finishers, evade telegraphed strikes with pneumatic dashes, and dismantle four multi-phase guardians.</p>
+        <p class="narrative-text">Welcome to Ironbound Citadel, a precision 2D mechanical action roguelike. Advance through procedurally connected chambers, chain 3-hit combos, trigger your hero's Signature Skill, detonate pressurized barrels, and bait charging Bosses into stone pillars to stun them.</p>
         <div class="cards-3">
           <div class="choice-card cat-mobility" style="cursor:default">
-            <span class="cat-pill">I • Movement</span>
-            <h3>Navigate & Flank</h3>
-            <p>Desktop: WASD or Arrow Keys. Mobile: Drag smoothly anywhere on the left half of the viewport.</p>
+            <span class="cat-pill">I • Movement & Dash</span>
+            <h3>Navigate & Evade</h3>
+            <p>Desktop: WASD/Arrows to move, Space/Shift/Right-Click to dash through bolts for Perfect Evades. Mobile: Left joystick + DASH.</p>
           </div>
           <div class="choice-card cat-offense" style="cursor:default">
-            <span class="cat-pill">II • Combat</span>
-            <h3>3-Hit Combo & Aim</h3>
-            <p>Desktop: Aim with Mouse and Left-Click (or J) to strike—every 3rd melee hit triggers a heavy cleave. Mobile: Tap or hold STRIKE.</p>
+            <span class="cat-pill">II • Combat & Q Skill</span>
+            <h3>Combos & Signature Skill</h3>
+            <p>Aim with Mouse & Left-Click (or J) for 3-hit finishers. Press Q / K (or SKILL) to unleash each suit's unique mechanical Signature Skill.</p>
           </div>
           <div class="choice-card cat-defense" style="cursor:default">
-            <span class="cat-pill">III • Survival</span>
-            <h3>Dash i-Frames</h3>
-            <p>Press Space, Shift, Right-Click, or DASH to lunge safely through bolts and floor hazards. Clear chambers to install 1 of 3 modules.</p>
+            <span class="cat-pill">III • Synergies & Arena</span>
+            <h3>Barrels, Shops & Pillars</h3>
+            <p>Pair compatible modules to activate Blueprint Synergies, visit Quartermaster Counters, and smash red barrels or stun charging Bosses on stone pillars.</p>
           </div>
         </div>
       </div>
@@ -617,7 +742,8 @@ export class UIManager {
                   </div>
                   <div>
                     <p>${h.description}</p>
-                    <p style="margin-top:6px; font-weight:800; color:var(--ink);">HP ${h.maxHp} • ARM ${h.armor} • DMG ${h.damage} • SPD ${h.speed}</p>
+                    <p style="margin-top:5px; font-size:0.75rem; color:var(--steel); font-weight:700;">Q Skill — ${h.skill.name} (${h.skill.cooldown}s): ${h.skill.description}</p>
+                    <p style="margin-top:5px; font-weight:800; color:var(--ink);">HP ${h.maxHp} • ARM ${h.armor} • DMG ${h.damage} • SPD ${h.speed}</p>
                   </div>
                   <button class="forge-btn small ${active ? 'ghost' : owned ? 'primary' : 'gold'}" data-hero="${id}" type="button" ${
                     active || (!owned && this.save.data.salvage < h.cost) ? 'disabled' : ''

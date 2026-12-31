@@ -414,4 +414,46 @@ export class AudioEngine {
       this.playNoise('pink', 0.034, 620 + Math.random() * 180, 1.3, 'lowpass', 0.13, 220);
     }
   }
+
+  public playBarrelBlast(): void {
+    // Pressurized steam-boiler detonation + shrapnel air burst (100% non-musical!)
+    this.playAirThump(0.95, 0.24);
+    this.playNoise('brown', 0.44, 340, 0.75, 'lowpass', 0.72, 65);
+    this.playNoise('pink', 0.34, 1800, 0.9, 'bandpass', 0.52, 320, 0.02);
+    this.playNoise('white', 0.18, 3100, 1.4, 'highpass', 0.35, 900, 0.04);
+  }
+
+  public playSkillCast(heroId: string): void {
+    if (heroId === 'bastion') {
+      this.playAirThump(0.92, 0.22);
+      this.playNoise('brown', 0.34, 420, 0.9, 'lowpass', 0.65, 85);
+      this.playNoise('white', 0.12, 2400, 2.2, 'bandpass', 0.38, 900, 0.02);
+    } else if (heroId === 'engineer') {
+      // Mechanical turret deploy ratchet & latch click-clunk!
+      this.playAirThump(0.45, 0.07);
+      this.playNoise('white', 0.04, 2600, 2.6, 'bandpass', 0.34, 1500);
+      this.playNoise('white', 0.05, 3200, 2.2, 'bandpass', 0.32, 1900, 0.06);
+      this.playNoise('pink', 0.12, 1100, 1.2, 'bandpass', 0.3, 420, 0.11);
+    } else {
+      // Rapid steel whirl / fan blade gale!
+      this.playNoise('pink', 0.24, 1900, 1.0, 'bandpass', 0.52, 380);
+      this.playNoise('white', 0.14, 3400, 1.5, 'highpass', 0.28, 1200, 0.02);
+      this.playAirThump(0.38, 0.08);
+    }
+  }
+
+  public playPillarStun(): void {
+    // Crumbling heavy masonry + iron crunch
+    this.playAirThump(0.95, 0.26);
+    this.playNoise('brown', 0.48, 290, 0.8, 'lowpass', 0.72, 72);
+    this.playNoise('pink', 0.35, 920, 1.0, 'bandpass', 0.48, 210, 0.04);
+  }
+
+  public playSynergyUnlock(): void {
+    // Triple crisp brass clockwork gear engagement clicks (zero musical melody!)
+    this.playNoise('white', 0.03, 2400, 2.5, 'bandpass', 0.34, 1600, 0.0);
+    this.playNoise('white', 0.03, 3000, 2.5, 'bandpass', 0.34, 2000, 0.055);
+    this.playNoise('white', 0.045, 3700, 2.2, 'bandpass', 0.38, 2400, 0.11);
+    this.playAirThump(0.45, 0.09, 0.11);
+  }
 }
