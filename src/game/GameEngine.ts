@@ -22,6 +22,7 @@ import type {
   EnemyEntity,
   FloatingText,
   FloorDecal,
+  FootprintDecal,
   GhostTrail,
   ParticleEntity,
   PickupEntity,
@@ -92,6 +93,9 @@ export class GameEngine {
   private roomTransitionAlpha = 0;
   private damageVignette = 0;
   private clearFlash = 0;
+  private bossBannerTimer = 0;
+  private bossBannerTitle = '';
+  private bossBannerSub = '';
   private worldTime = 0;
   private elapsedRunSec = 0;
   private hudSyncTimer = 0;
@@ -104,6 +108,7 @@ export class GameEngine {
   public enemies: EnemyEntity[] = [];
   public pickups: PickupEntity[] = [];
   private ghosts: GhostTrail[] = [];
+  private footprints: FootprintDecal[] = [];
   private roomDecals: Map<string, FloorDecal[]> = new Map();
   private ambientMotes: AmbientMote[] = [];
   public installedUpgrades: Record<string, number> = {};
@@ -336,6 +341,11 @@ export class GameEngine {
       scaleY: 1,
       tiltAngle: 0,
       hopZ: 0,
+      strideDist: 0,
+      stepAccumulator: 0,
+      lastStepFoot: 0,
+      evadeBonusTimer: 0,
+      evadeTriggeredThisDash: false,
       comboStep: 0,
       comboResetTimer: 0,
 
@@ -432,10 +442,12 @@ export class GameEngine {
     this.enemies = [];
     this.pickups = [];
     this.ghosts = [];
+    this.footprints = [];
     this.projectiles.clear();
     this.particles.clear();
     this.slashes.clear();
     this.roomTransitionAlpha = 0.68;
+    this.bossBannerTimer = 0;
 
     if (enteredFrom === 'north') {
       this.player.x = ROOM_W / 2;
@@ -464,6 +476,9 @@ export class GameEngine {
       this.audio.playDoorOpen();
       if (room.type === 'boss') {
         this.spawnBoss(this.floor.biome);
+        this.bossBannerTitle = this.floor.biome.bossName.toUpperCase();
+        this.bossBannerSub = this.floor.biome.bossTitle;
+        this.bossBannerTimer = 2.4;
         this.cb.onToast(`BOSS ENCOUNTER — ${this.floor.biome.bossName}`);
       } else if (room.type === 'challenge') {
         room.currentWave = 1;
@@ -734,6 +749,7 @@ export class GameEngine {
 
     if (this.damageVignette > 0) this.damageVignette = Math.max(0, this.damageVignette - dt * 2.1);
     if (this.clearFlash > 0) this.clearFlash = Math.max(0, this.clearFlash - dt * 1.8);
+    if (this.bossBannerTimer > 0) this.bossBannerTimer = Math.max(0, this.bossBannerTimer - dt);
     if (this.roomTransitionAlpha > 0) this.roomTransitionAlpha = Math.max(0, this.roomTransitionAlpha - dt * 2.8);
 
     if (this.state === 'playing' && this.input.consumePause()) {
@@ -784,13 +800,14 @@ export class GameEngine {
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     if (p.hurtTimer > 0) p.hurtTimer = Math.max(0, p.hurtTimer - dt);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - dt);
+    if (p.evadeBonusTimer > 0) p.evadeBonusTimer = Math.max(0, p.evadeBonusTimer - dt);
     if (p.comboResetTimer > 0) {
       p.comboResetTimer = Math.max(0, p.comboResetTimer - dt);
       if (p.comboResetTimer === 0) p.comboStep = 0;
     }
 
     // Spring-relax squash/stretch back toward 1.0 smoothly
-    const relax = Math.min(1, dt * 14);
+    const relax = Math.min(1, dt * 15);
     p.scaleX += (1 - p.scaleX) * relax;
     p.scaleY += (1 - p.scaleY) * relax;
 
@@ -817,6 +834,7 @@ export class GameEngine {
       p.dashDirX = dx / len;
       p.dashDirY = dy / len;
       p.dashTimer = 0.19;
+      p.evadeTriggeredThisDash = false;
       p.invulnTimer = Math.max(p.invulnTimer, 0.27);
       p.dashCooldown = def.dashCooldown * p.dashCooldownMult;
       p.scaleX = 1.3;
@@ -842,6 +860,9 @@ export class GameEngine {
       }
     }
 
+    const oldX = p.x;
+    const oldY = p.y;
+
     if (p.dashTimer > 0) {
       p.dashTimer -= dt;
       p.vx = p.dashDirX * def.dashSpeed;
@@ -855,7 +876,7 @@ export class GameEngine {
         this.ghosts.push({
           x: p.x,
           y: p.y,
-          frameIdx: 4,
+          frameIdx: 8,
           facingLeft: p.facingLeft,
           tint: def.accentColor,
           life: 0.18,
@@ -863,18 +884,55 @@ export class GameEngine {
         });
       }
       if (p.dashTimer <= 0) {
-        // Crisp landing squash!
         p.scaleX = 1.18;
         p.scaleY = 0.85;
+        p.vx = p.dashDirX * p.moveSpeed * 0.45;
+        p.vy = p.dashDirY * p.moveSpeed * 0.45;
       }
     } else {
-      p.vx = move.x * p.moveSpeed;
-      p.vy = move.y * p.moveSpeed;
-      const moveSpeedMag = Math.hypot(move.x, move.y);
-      const moving = moveSpeedMag > 0.1;
+      // Weighted snappy acceleration & firm ground braking (zero floaty ice-sliding!)
+      const inputMag = Math.hypot(move.x, move.y);
+      const targetVx = move.x * p.moveSpeed;
+      const targetVy = move.y * p.moveSpeed;
 
-      // Expressive velocity lean & crisp rhythmic footstep hop
-      const targetTilt = moving ? move.x * 0.14 : 0;
+      // Detect sharp 180-degree turnaround for tactile skid-stop dust!
+      const curSpd = Math.hypot(p.vx, p.vy);
+      if (inputMag > 0.2 && curSpd > p.moveSpeed * 0.55) {
+        const dot = (p.vx * move.x + p.vy * move.y) / (curSpd * inputMag);
+        if (dot < -0.55) {
+          this.spawnDustBurst(p.x, p.y + 11, 4, 'rgba(216, 204, 182, 0.72)');
+          p.scaleX = 1.1;
+          p.scaleY = 0.91;
+        }
+      }
+
+      const rate = inputMag > 0.05 ? 2550 : 2850;
+      const maxDelta = rate * dt;
+      const dvx = targetVx - p.vx;
+      const dvy = targetVy - p.vy;
+      const dLen = Math.hypot(dvx, dvy);
+      if (dLen <= maxDelta) {
+        p.vx = targetVx;
+        p.vy = targetVy;
+      } else {
+        p.vx += (dvx / dLen) * maxDelta;
+        p.vy += (dvy / dLen) * maxDelta;
+      }
+
+      p.facingLeft = Math.cos(p.aimAngle) < 0;
+    }
+
+    this.moveWithCollision(p, p.vx * dt, p.vy * dt, room, p.dashTimer > 0);
+
+    // ZERO-SKATING DISTANCE-LOCKED GAIT: advance run cycle STRICTLY by real pixels moved on floor!
+    const movedDx = p.x - oldX;
+    const movedDy = p.y - oldY;
+    const actualDist = Math.hypot(movedDx, movedDy);
+    const actualSpeed = actualDist / Math.max(0.001, dt);
+
+    if (p.dashTimer <= 0) {
+      const moving = actualSpeed > 28;
+      const targetTilt = moving ? (movedDx / Math.max(0.001, actualDist)) * 0.12 : 0;
       p.tiltAngle += (targetTilt - p.tiltAngle) * Math.min(1, dt * 16);
 
       if (p.hurtTimer > 0) {
@@ -882,27 +940,41 @@ export class GameEngine {
         p.hopZ = 0;
       } else if (p.attackAnimTimer > 0) {
         p.animState = 'attack';
-        p.hopZ = Math.sin((p.attackAnimTimer / 0.2) * Math.PI) * 3.5;
+        p.hopZ = Math.sin((p.attackAnimTimer / 0.2) * Math.PI) * 3.2;
       } else if (moving) {
         p.animState = 'move';
-        p.hopZ = Math.abs(Math.sin(p.animTimer * 13)) * 5.2;
-        p.stepTimer -= dt;
-        if (p.stepTimer <= 0) {
-          p.stepTimer = 0.24;
-          p.scaleX = 1.07;
-          p.scaleY = 0.93;
+        // Reverse stride cleanly when backpedaling/kiting opposite to aim facing!
+        const facingDir = p.facingLeft ? -1 : 1;
+        const backpedaling = movedDx * facingDir < -0.5;
+        p.strideDist += backpedaling ? -actualDist : actualDist;
+        p.stepAccumulator += actualDist;
+
+        // Sync hop arc subtly with exact 6-frame cycle (baked lift frames + smooth micro-arc)
+        const strideNorm = (((p.strideDist % 84) + 84) % 84) / 84;
+        p.hopZ = Math.abs(Math.sin(strideNorm * Math.PI * 2)) * 2.4;
+
+        // Exact footplant event every 42px walked (zero desync between legs, footprints, dust & SFX!)
+        if (p.stepAccumulator >= 42) {
+          p.stepAccumulator -= 42;
+          p.lastStepFoot = 1 - p.lastStepFoot;
+          p.scaleX = 1.05;
+          p.scaleY = 0.95;
+          const moveAng = Math.atan2(movedDy, movedDx);
+          const sideSign = p.lastStepFoot === 0 ? -1 : 1;
+          const footX = p.x + Math.cos(moveAng + Math.PI / 2) * 5 * sideSign;
+          const footY = p.y + 10 + Math.sin(moveAng + Math.PI / 2) * 3 * sideSign;
+          this.footprints.push({ x: footX, y: footY, angle: moveAng, life: 2.6, maxLife: 2.6 });
+          if (this.footprints.length > 36) this.footprints.shift();
           this.audio.playStep(this.floor?.biome.id);
-          this.spawnDustBurst(p.x, p.y + 12, 3, 'rgba(202,190,168,0.58)');
+          // Directional heel-push dust puff kicked strictly behind boot!
+          this.spawnSparkDirectional(footX, footY, moveAng + Math.PI + (Math.random() - 0.5) * 0.5, 42 + Math.random() * 35, 'rgba(206,194,172,0.72)');
         }
       } else {
         p.animState = 'idle';
         p.hopZ = 0;
+        p.stepAccumulator = 24; // prime next first step cleanly upon moving!
       }
-
-      p.facingLeft = Math.cos(p.aimAngle) < 0;
     }
-
-    this.moveWithCollision(p, p.vx * dt, p.vy * dt, room, p.dashTimer > 0);
 
     if (this.input.isAttackHeld() && p.attackCooldown <= 0 && p.dashTimer <= 0) {
       this.performPlayerAttack(p, def, room);
@@ -929,8 +1001,18 @@ export class GameEngine {
     const lunge = def.projectileMode ? -5 : isFinisher ? 18 : 11;
     this.moveWithCollision(p, Math.cos(p.aimAngle) * lunge, Math.sin(p.aimAngle) * lunge, room, false);
 
-    const isCrit = Math.random() < p.critChance || isFinisher;
-    const dmg = Math.round(p.baseDamage * (isFinisher ? 1.38 : 1.0) * (isCrit && !isFinisher ? 1.65 : isCrit ? 1.25 : 1.0));
+    const isCounter = p.evadeBonusTimer > 0;
+    if (isCounter) {
+      p.evadeBonusTimer = 0;
+      this.spawnFloatText(p.x, p.y - 42, 'COUNTER!', '#7AE4FF', 1.12, true);
+    }
+    const isCrit = Math.random() < p.critChance || isFinisher || isCounter;
+    const dmg = Math.round(
+      p.baseDamage *
+        (isFinisher ? 1.38 : 1.0) *
+        (isCounter ? 1.35 : 1.0) *
+        (isCrit && !isFinisher && !isCounter ? 1.65 : isCrit ? 1.25 : 1.0)
+    );
 
     if (def.projectileMode) {
       this.audio.playShoot('dart');
@@ -1088,6 +1170,7 @@ export class GameEngine {
       this.audio.playHit(e.isBoss, isCrit);
       this.spawnSparks(e.x, e.y - 14, isCrit ? 14 : 8, isCrit ? '#FFE27A' : '#F8BE58');
       this.spawnShards(e.x, e.y - 10, isCrit ? 6 : 3, '#6F7785');
+      this.spawnImpactGleam(e.x - Math.cos(hitAngle) * 10, e.y - 14 - Math.sin(hitAngle) * 10, isCrit ? 22 : 15, isCrit ? '#FFF4B8' : '#FFFFFF');
       if (isCrit) {
         this.spawnShockwave(e.x, e.y - 12, 54, '#FFE27A');
       }
@@ -1222,8 +1305,30 @@ export class GameEngine {
       e.scaleY += (1 - e.scaleY) * relax;
       e.tiltAngle += (0 - e.tiltAngle) * relax;
 
-      if (Math.hypot(e.kbX, e.kbY) > 4) {
+      // Knockback integration + WALL SLAM bonus impact!
+      const kbSpeed = Math.hypot(e.kbX, e.kbY);
+      if (kbSpeed > 4) {
+        const prevEx = e.x;
+        const prevEy = e.y;
         this.moveWithCollision(e, e.kbX * dt, e.kbY * dt, room, false);
+        const movedKb = Math.hypot(e.x - prevEx, e.y - prevEy);
+        const expectedKb = kbSpeed * dt;
+        // If slammed hard into a fortress wall or stone pillar, trigger WALL SLAM!
+        if (!e.isBoss && e.state !== 'death' && kbSpeed > 195 && movedKb < expectedKb * 0.42) {
+          const slamDmg = 14 + this.currentBiomeIndex * 5;
+          e.kbX *= -0.22;
+          e.kbY *= -0.22;
+          this.audio.playHit(true, false);
+          this.triggerShake(0.11, 5.5);
+          this.spawnDustBurst(e.x, e.y, 10, '#D4C7AE');
+          this.addBattleDecal('crack', e.x, e.y + 4, 20, '#1F1A16', 0.48);
+          this.spawnFloatText(e.x, e.y - 44, `SLAM -${slamDmg}`, '#FFAE4D', 1.12, true);
+          e.hp -= slamDmg;
+          if (e.hp <= 0) {
+            this.damageEnemy(e, 1, 0, 0, false);
+            continue;
+          }
+        }
         const damp = Math.pow(0.0012, dt);
         e.kbX *= damp;
         e.kbY *= damp;
@@ -1693,8 +1798,20 @@ export class GameEngine {
             break;
           }
         }
-      } else if (p.alive && p.dashTimer <= 0) {
-        if (Math.hypot(p.x - pr.x, p.y - pr.y) < p.radius + pr.radius - 2) {
+      } else if (p.alive) {
+        const distToP = Math.hypot(p.x - pr.x, p.y - pr.y);
+        if (p.dashTimer > 0) {
+          // PERFECT EVADE! Dashing cleanly past an enemy bolt grants Counter-Strike buff!
+          if (!p.evadeTriggeredThisDash && distToP < p.radius + pr.radius + 16) {
+            p.evadeTriggeredThisDash = true;
+            p.evadeBonusTimer = 3.0;
+            this.hitstopTimer = Math.max(this.hitstopTimer, 0.038);
+            this.audio.playShieldBlock();
+            this.spawnShockwave(p.x, p.y, 68, '#7CE2FF');
+            this.spawnSparks(p.x, p.y - 8, 10, '#C8F2FF');
+            this.spawnFloatText(p.x, p.y - 40, 'EVADE!', '#7CE2FF', 1.2, true);
+          }
+        } else if (distToP < p.radius + pr.radius - 2) {
           this.damagePlayer(pr.damage, Math.atan2(pr.vy, pr.vx));
           pr.active = false;
         }
@@ -1947,6 +2064,22 @@ export class GameEngine {
     }
   }
 
+  private spawnImpactGleam(x: number, y: number, size: number, color: string): void {
+    const pt = this.particles.acquire();
+    pt.x = x;
+    pt.y = y;
+    pt.vx = 0;
+    pt.vy = 0;
+    pt.size = size;
+    pt.color = color;
+    pt.life = 0.13;
+    pt.maxLife = 0.13;
+    pt.gravity = 0;
+    pt.shape = 'gleam';
+    pt.angle = Math.random() * Math.PI * 0.25;
+    pt.spin = 4;
+  }
+
   private spawnDustBurst(x: number, y: number, count: number, color: string): void {
     for (let i = 0; i < count; i++) {
       const pt = this.particles.acquire();
@@ -2031,6 +2164,39 @@ export class GameEngine {
     for (let i = this.ghosts.length - 1; i >= 0; i--) {
       this.ghosts[i].life -= dt;
       if (this.ghosts[i].life <= 0) this.ghosts.splice(i, 1);
+    }
+
+    for (let i = this.footprints.length - 1; i >= 0; i--) {
+      this.footprints[i].life -= dt;
+      if (this.footprints[i].life <= 0) this.footprints.splice(i, 1);
+    }
+
+    // Living environmental micro-sparks rising from active braziers & beacons!
+    const room = this.getCurrentRoom();
+    if (room && this.floor && Math.random() < dt * 7) {
+      for (const o of room.obstacles) {
+        if (o.tileIndex === 6 && Math.random() < 0.35) {
+          const cx = o.x + o.w / 2 + (Math.random() - 0.5) * 14;
+          const cy = o.y + o.h * 0.28;
+          if (this.floor.biome.id === 'cistern') {
+            this.spawnSparkDirectional(cx, cy + 8, -Math.PI / 2 + (Math.random() - 0.5), 24, '#A4EFF8');
+          } else {
+            const pt = this.particles.acquire();
+            pt.x = cx;
+            pt.y = cy;
+            pt.vx = (Math.random() - 0.5) * 18;
+            pt.vy = -28 - Math.random() * 24;
+            pt.size = 2.4 + Math.random() * 2;
+            pt.color = Math.random() < 0.5 ? '#FFCA57' : '#FF8234';
+            pt.life = 0.55 + Math.random() * 0.4;
+            pt.maxLife = pt.life;
+            pt.gravity = -10;
+            pt.shape = 'dot';
+            pt.angle = 0;
+            pt.spin = 0;
+          }
+        }
+      }
     }
   }
 
@@ -2123,9 +2289,20 @@ export class GameEngine {
     // 2. Engraved Architectural Floor Medallion (Centerpiece Landmark per Room Type!)
     this.drawRoomMedallion(ctx, room, biome);
 
-    // 3. Weathering & Persistent Combat Battle Scar Decals
+    // 3. Weathering, Persistent Combat Battle Scar Decals & Live Fading Bootprints
     const decals = this.getOrCreateDecals(room.id, biome.id);
     for (const d of decals) this.drawFloorDecal(ctx, d);
+    for (const fp of this.footprints) {
+      ctx.save();
+      ctx.translate(fp.x, fp.y);
+      ctx.rotate(fp.angle);
+      ctx.globalAlpha = (fp.life / fp.maxLife) * 0.24;
+      ctx.fillStyle = biome.id === 'obsidian' ? '#0C0E14' : '#3B3022';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 5.2, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     // 4. Inner Wall Ambient Occlusion (AO) Drop Shadows (grounds walls in 3D!)
     this.drawWallAmbientOcclusion(ctx);
@@ -2252,18 +2429,19 @@ export class GameEngine {
     // 11. Floating Combat Numbers (Spring Scale Pop!)
     this.drawFloatingNumbers(ctx);
 
-    // 12. Crisp Engraved Brass Aiming Reticle on Desktop
+    // 12. Crisp Engraved Brass Aiming Reticle + 3-Hit Combo Diamond Pips on Desktop
     if (!this.input.touchState.visible && this.state === 'playing') {
       const m = this.input.mouseWorld;
       ctx.save();
       ctx.translate(m.x, m.y);
+      ctx.save();
       ctx.rotate(this.worldTime * 0.7);
       ctx.strokeStyle = 'rgba(20, 24, 30, 0.85)';
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(0, 0, 11, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.strokeStyle = '#F6C862';
+      ctx.strokeStyle = this.player.evadeBonusTimer > 0 ? '#7CE2FF' : this.player.comboStep === 2 ? '#FFAA3B' : '#F6C862';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(0, 0, 11, 0, Math.PI * 2);
@@ -2275,8 +2453,52 @@ export class GameEngine {
         ctx.lineTo(Math.cos(a) * 14, Math.sin(a) * 14);
         ctx.stroke();
       }
+      ctx.restore();
+      // 3-Hit Combo pips underneath reticle when melee hero is chaining strikes
+      if (!HERO_LOADOUTS[this.player.heroId].projectileMode && this.player.comboResetTimer > 0) {
+        for (let c = 0; c < 3; c++) {
+          const px = (c - 1) * 8;
+          const py = 18;
+          const lit = c <= this.player.comboStep;
+          ctx.fillStyle = lit ? (c === 2 ? '#FFB23B' : '#FFF1BA') : 'rgba(26, 30, 38, 0.55)';
+          ctx.strokeStyle = '#15181F';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(px, py - 3);
+          ctx.lineTo(px + 3, py);
+          ctx.lineTo(px, py + 3);
+          ctx.lineTo(px - 3, py);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
       ctx.fillStyle = '#FFF3C4';
       ctx.fillRect(-1.5, -1.5, 3, 3);
+      ctx.restore();
+    }
+
+    // 13. Dramatic Boss Chamber Entrance Banner
+    if (this.bossBannerTimer > 0) {
+      const fade = Math.min(1, this.bossBannerTimer * 2, (2.4 - this.bossBannerTimer) * 4);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fade);
+      const bw = 460;
+      const bh = 62;
+      const bx = (ROOM_W - bw) / 2;
+      const by = ROOM_H - 118;
+      ctx.fillStyle = 'rgba(18, 22, 30, 0.9)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = '#E0A43E';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.fillStyle = '#F8D482';
+      ctx.font = "900 22px 'Cinzel', Georgia, serif";
+      ctx.textAlign = 'center';
+      ctx.fillText(this.bossBannerTitle, ROOM_W / 2, by + 29);
+      ctx.fillStyle = '#CFC6B4';
+      ctx.font = "700 12px 'Plus Jakarta Sans', system-ui, sans-serif";
+      ctx.fillText(this.bossBannerSub.toUpperCase(), ROOM_W / 2, by + 49);
       ctx.restore();
     }
 
@@ -2347,11 +2569,16 @@ export class GameEngine {
       }
     }
 
-    // Center archway & flickering braziers
+    // Center archway, flickering braziers & live breathing Hero standing guard!
     this.assets.drawBiomeTile(ctx, biomeId, 3, 7 * TILE_SIZE, 0, TILE_SIZE, TILE_SIZE);
     for (const [cx, cy] of [[2.5, 2.4], [12.5, 2.4], [2.5, 6.6], [12.5, 6.6]]) {
       this.assets.drawBiomeTile(ctx, biomeId, 6, cx * TILE_SIZE - 26, cy * TILE_SIZE - 26, 52, 52);
       this.drawLightHalo(ctx, cx * TILE_SIZE, cy * TILE_SIZE - 6, 82 + Math.sin(this.worldTime * 6 + cx) * 8, 'rgba(255, 174, 68, 0.28)');
+    }
+    const menuSheet = this.assets.heroes[this.menuPreviewHero];
+    if (menuSheet) {
+      const mFrame = Math.floor(this.worldTime * 2.1) % 2;
+      this.assets.drawCharacterFrame(ctx, menuSheet, mFrame, ROOM_W * 0.5, ROOM_H * 0.54, 84, false, 1, 1 + Math.sin(this.worldTime * 3.8) * 0.025);
     }
 
     this.drawWallAmbientOcclusion(ctx);
@@ -2670,6 +2897,22 @@ export class GameEngine {
         ctx.beginPath();
         ctx.arc(0, 0, pt.size * (0.6 + (1 - alpha) * 0.7), 0, Math.PI * 2);
         ctx.fill();
+      } else if (pt.shape === 'gleam') {
+        // Razor-sharp 4-point mechanical contact impact star!
+        ctx.rotate(pt.angle);
+        const s = pt.size * (0.5 + alpha * 0.8);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.moveTo(0, -s);
+        ctx.lineTo(s * 0.22, -s * 0.22);
+        ctx.lineTo(s, 0);
+        ctx.lineTo(s * 0.22, s * 0.22);
+        ctx.lineTo(0, s);
+        ctx.lineTo(-s * 0.22, s * 0.22);
+        ctx.lineTo(-s, 0);
+        ctx.lineTo(-s * 0.22, -s * 0.22);
+        ctx.closePath();
+        ctx.fill();
       } else {
         ctx.fillStyle = pt.color;
         ctx.beginPath();
@@ -2739,11 +2982,42 @@ export class GameEngine {
     if (!sheet) return;
 
     // Dynamic ground contact shadow shrinking slightly on hop
-    const shadowScale = Math.max(0.75, 1 - p.hopZ * 0.03);
-    ctx.fillStyle = 'rgba(14, 16, 22, 0.38)';
+    const shadowScale = Math.max(0.76, 1 - p.hopZ * 0.025);
+    ctx.fillStyle = 'rgba(14, 16, 22, 0.4)';
     ctx.beginPath();
     ctx.ellipse(p.x, p.y + 8, 21 * shadowScale, 9 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Diegetic Underfoot Brass Dash Recharge Arc (only while cooling down!)
+    const def = HERO_LOADOUTS[p.heroId];
+    const dashCd = Math.max(0.01, def.dashCooldown * p.dashCooldownMult);
+    if (p.dashCooldown > 0.02 && p.alive) {
+      const ratio = Math.max(0, Math.min(1, 1 - p.dashCooldown / dashCd));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(20, 24, 30, 0.5)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y + 8, 25, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.stroke();
+      ctx.strokeStyle = '#F6C862';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y + 8, 25, Math.PI * 0.15, Math.PI * (0.15 + 0.7 * ratio));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Golden-Cyan Counter-Ready Ring after Perfect Evade!
+    if (p.evadeBonusTimer > 0 && p.alive) {
+      ctx.save();
+      ctx.strokeStyle = '#7CE2FF';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y + 8, 26, 12, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     if (p.invulnTimer > 0 && p.dashTimer <= 0) {
       ctx.save();
@@ -2755,14 +3029,17 @@ export class GameEngine {
       ctx.restore();
     }
 
+    // 12-Frame True Distance-Locked Animation Mapping:
+    // [0..1] idle, [2..7] 6-frame alternating run cycle, [8] dash, [9] attack, [10] hurt, [11] death
     let frame = 0;
     let breathY = 1;
-    if (!p.alive) frame = 7;
-    else if (p.animState === 'hurt') frame = 6;
-    else if (p.animState === 'dash') frame = 4;
-    else if (p.animState === 'attack') frame = 5;
+    if (!p.alive) frame = 11;
+    else if (p.animState === 'hurt') frame = 10;
+    else if (p.animState === 'dash') frame = 8;
+    else if (p.animState === 'attack') frame = 9;
     else if (p.animState === 'move') {
-      frame = Math.floor(p.animTimer * 9) % 2 === 0 ? 2 : 3;
+      const cyclePos = ((p.strideDist % 84) + 84) % 84;
+      frame = 2 + Math.min(5, Math.floor((cyclePos / 84) * 6));
     } else {
       frame = Math.floor(p.animTimer * 2.2) % 2 === 0 ? 0 : 1;
       breathY = 1 + Math.sin(p.animTimer * 4.2) * 0.025;

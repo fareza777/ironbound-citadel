@@ -19,11 +19,16 @@ export interface PlayerEntity {
   animState: AnimState;
   animTimer: number;
 
-  // Expressive Spring Motion & 3-Hit Combo
+  // Expressive Spring Motion, Distance-Locked Gait & 3-Hit Combo
   scaleX: number;
   scaleY: number;
   tiltAngle: number;
   hopZ: number;
+  strideDist: number;
+  stepAccumulator: number;
+  lastStepFoot: number;
+  evadeBonusTimer: number;
+  evadeTriggeredThisDash: boolean;
   comboStep: number; // 0, 1, 2 (Finisher!)
   comboResetTimer: number;
 
@@ -133,7 +138,7 @@ export interface ParticleEntity extends PooledItem {
   life: number;
   maxLife: number;
   gravity: number;
-  shape: 'dot' | 'spark' | 'shard' | 'smoke' | 'ring';
+  shape: 'dot' | 'spark' | 'shard' | 'smoke' | 'ring' | 'gleam';
   angle: number;
   spin: number;
 }
@@ -195,6 +200,14 @@ export interface FloorDecal {
   angle: number;
   color: string;
   alpha: number;
+}
+
+export interface FootprintDecal {
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
 }
 
 export interface AmbientMote {

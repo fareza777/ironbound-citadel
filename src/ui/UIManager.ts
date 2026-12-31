@@ -606,9 +606,16 @@ export class UIManager {
               const active = this.save.data.selectedHero === id;
               return `
                 <div class="choice-card cat-${id === 'bastion' ? 'defense' : id === 'strider' ? 'mobility' : id === 'engineer' ? 'utility' : 'offense'}" style="cursor:default; ${active ? 'border-color: var(--border-brass);' : ''}">
+                  <div class="loadout-card-top">
+                    <div>
+                      <span class="cat-pill">${h.role}</span>
+                      <h3>${h.name}</h3>
+                    </div>
+                    <div class="loadout-mini-stage">
+                      <canvas data-hero-canvas="${id}" width="64" height="64"></canvas>
+                    </div>
+                  </div>
                   <div>
-                    <span class="cat-pill">${h.role}</span>
-                    <h3>${h.name}</h3>
                     <p>${h.description}</p>
                     <p style="margin-top:6px; font-weight:800; color:var(--ink);">HP ${h.maxHp} • ARM ${h.armor} • DMG ${h.damage} • SPD ${h.speed}</p>
                   </div>
@@ -626,6 +633,17 @@ export class UIManager {
           <button id="close-mod" class="forge-btn ghost" type="button">Close</button>
         </div>
       `);
+
+      // Render crisp Hero sprite portraits inside every Loadout card
+      this.modalCard.querySelectorAll<HTMLCanvasElement>('[data-hero-canvas]').forEach((cv) => {
+        const hid = cv.dataset.heroCanvas as HeroId;
+        const sheet = this.assets.heroes[hid];
+        const ctx = cv.getContext('2d');
+        if (sheet && ctx) {
+          ctx.clearRect(0, 0, cv.width, cv.height);
+          this.assets.drawCharacterFrame(ctx, sheet, 0, 32, 60, 56, false);
+        }
+      });
 
       this.modalCard.querySelectorAll<HTMLButtonElement>('[data-hero]').forEach((btn) => {
         btn.addEventListener('click', () => {

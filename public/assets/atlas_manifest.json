@@ -29,22 +29,22 @@
     "vanguard": {
       "src": "assets/heroes/vanguard.png",
       "frameSize": 128,
-      "frames": 8
+      "frames": 12
     },
     "strider": {
       "src": "assets/heroes/strider.png",
       "frameSize": 128,
-      "frames": 8
+      "frames": 12
     },
     "bastion": {
       "src": "assets/heroes/bastion.png",
       "frameSize": 128,
-      "frames": 8
+      "frames": 12
     },
     "engineer": {
       "src": "assets/heroes/engineer.png",
       "frameSize": 128,
-      "frames": 8
+      "frames": 12
     }
   },
   "bosses": {
